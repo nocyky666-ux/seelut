@@ -9,7 +9,6 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.opengl.GLUtils
-import android.util.Half
 import com.seelut.app.R
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -338,7 +337,9 @@ class GlesColorRenderer(private val context: Context) {
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
         // Dummy 2x2x2 texture so sampler3D is always complete even when unused
-        val dummyHalf = ShortArray(2 * 2 * 2 * 4) { Half.toHalf(1f) }
+        val dummyHalf = ShortArray(2 * 2 * 2 * 4)
+        val oneHalf = floatToHalfBits(1f)
+        dummyHalf.fill(oneHalf)
         val dummyBuf = ShortBuffer.wrap(dummyHalf)
         GLES30.glTexImage3D(
             GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA16F,
@@ -401,12 +402,12 @@ class GlesColorRenderer(private val context: Context) {
         val halfBuf = ByteBuffer.allocateDirect(count * 4 * 2)
             .order(ByteOrder.nativeOrder())
             .asShortBuffer()
-        val oneHalf = Half.toHalf(1f)
+        val oneHalf = floatToHalfBits(1f)
         for (i in 0 until count) {
             val base = i * 3
-            halfBuf.put(Half.toHalf(lut.rgb[base + 0]))
-            halfBuf.put(Half.toHalf(lut.rgb[base + 1]))
-            halfBuf.put(Half.toHalf(lut.rgb[base + 2]))
+            halfBuf.put(floatToHalfBits(lut.rgb[base + 0]))
+            halfBuf.put(floatToHalfBits(lut.rgb[base + 1]))
+            halfBuf.put(floatToHalfBits(lut.rgb[base + 2]))
             halfBuf.put(oneHalf)
         }
         halfBuf.position(0)
@@ -454,6 +455,28 @@ class GlesColorRenderer(private val context: Context) {
     }
 
     companion object {
+        fun floatToHalfBits(value: Float): Short {
+            val fbits = java.lang.Float.floatToIntBits(value)
+            val sign = (fbits ushr 16) and 0x8000
+            var valBits = (fbits and 0x7FFFFFFF) + 0x1000
+            if (valBits >= 0x47800000) {
+                return if ((fbits and 0x7FFFFFFF) >= 0x47800000) {
+                    if (valBits < 0x7F800000) (sign or 0x7C00).toShort()
+                    else (sign or 0x7C00 or ((fbits and 0x007FFFFF) ushr 13)).toShort()
+                } else {
+                    (sign or 0x7BFF).toShort()
+                }
+            }
+            if (valBits >= 0x38800000) {
+                return (sign or ((valBits - 0x38000000) ushr 13)).toShort()
+            }
+            if (valBits < 0x33000000) {
+                return sign.toShort()
+            }
+            valBits = (fbits and 0x7FFFFFFF) ushr 23
+            return (sign or (((fbits and 0x007FFFFF) or 0x00800000) + (0x800000 ushr (valBits - 102)) ushr (126 - valBits))).toShort()
+        }
+
         private const val VERTEX_SHADER = """#version 300 es
 layout(location = 0) in vec2 aPosition;
 layout(location = 1) in vec2 aTexCoord;

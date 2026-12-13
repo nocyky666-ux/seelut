@@ -56,4 +56,11 @@ class ColorMathAndCurveTest {
         NativeColorBridge.gradePixelKotlin(0.8f, 0.1f, 0.1f, params, curves, null, redOut)
         assertTrue("Expected positive hue shift on red to raise green channel", redOut[1] > 0.12f)
     }
+
+    @Test
+    fun ieeeHalfFloatConversionMatchesStandardConstants() {
+        assertEquals(0x0000.toShort(), GlesColorRenderer.floatToHalfBits(0f))
+        assertEquals(0x3C00.toShort(), GlesColorRenderer.floatToHalfBits(1f))
+        assertEquals(0x3800.toShort(), GlesColorRenderer.floatToHalfBits(0.5f))
+    }
 }

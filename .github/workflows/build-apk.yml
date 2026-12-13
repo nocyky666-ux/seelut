@@ -78,6 +78,10 @@ jobs:
       - name: Run Android Lint (Debug)
         run: ./gradlew lintDebug --stacktrace
 
+      - name: Print Lint Report on Failure
+        if: failure()
+        run: cat app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt || true
+
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
