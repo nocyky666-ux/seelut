@@ -179,7 +179,7 @@ object LutParser {
             }
             val nums = line.split(Regex("\\s+")).mapNotNull { it.toFloatOrNull() }
             if (nums.isEmpty()) return@forEach
-            if (rows.isEmpty() && nums.size > 3) {
+            if (rows.isEmpty() && headerMeshCount < 0 && nums.size != 3) {
                 headerMeshCount = nums.size
                 return@forEach
             }
@@ -187,6 +187,13 @@ object LutParser {
                 rows.add(floatArrayOf(nums[0], nums[1], nums[2]))
                 maxValue = maxOf(maxValue, nums[0], nums[1], nums[2])
             }
+        }
+
+        // Handle 3-element shaper header (e.g. "0 2048 4095") when total rows == 3^3 + 1
+        if (headerMeshCount < 0 && rows.size == 28) {
+            rows.removeAt(0)
+            headerMeshCount = 3
+            maxValue = rows.maxOf { maxOf(it[0], it[1], it[2]) }
         }
 
         val inferred = if (headerMeshCount in 2..65 && headerMeshCount * headerMeshCount * headerMeshCount == rows.size) {

@@ -53,7 +53,7 @@ class LutIdentityAndAccuracyTest {
 
     @Test
     fun parse3dl12BitTableNormalizesCorrectly() {
-        val sb = StringBuilder("0 2048 4095\n")
+        val sb = StringBuilder("0 4095\n")
         for (r in 0..1) {
             for (g in 0..1) {
                 for (b in 0..1) {
@@ -67,6 +67,25 @@ class LutIdentityAndAccuracyTest {
         assertTrue(abs(sample[0] - 1f) < 1e-4f)
         assertTrue(abs(sample[1] - 0f) < 1e-4f)
         assertTrue(abs(sample[2] - 1f) < 1e-4f)
+    }
+
+    @Test
+    fun parse3dlThreePointMeshHeaderNormalizesCorrectly() {
+        val sb = StringBuilder("0 2048 4095\n")
+        val vals = intArrayOf(0, 2048, 4095)
+        for (r in 0..2) {
+            for (g in 0..2) {
+                for (b in 0..2) {
+                    sb.append("${vals[r]} ${vals[g]} ${vals[b]}\n")
+                }
+            }
+        }
+        val lut = LutParser.parse3dl(sb.toString(), "Test3DL3")
+        assertEquals(3, lut.size)
+        val mid = NativeColorBridge.sampleLut3D(lut, 0.5f, 0.5f, 0.5f)
+        assertTrue(abs(mid[0] - 2048f / 4095f) < 1e-3f)
+        assertTrue(abs(mid[1] - 2048f / 4095f) < 1e-3f)
+        assertTrue(abs(mid[2] - 2048f / 4095f) < 1e-3f)
     }
 
     @Test
