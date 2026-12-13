@@ -248,6 +248,39 @@ void gradePixel(
         sb = lift + sb * (1.0f - lift);
     }
 
+    // 3b. Color Wheels: Gain, Lift, Gamma, Offset
+    auto hasWheel = [](const float w[4]) {
+        return w[0] != 0.0f || w[1] != 0.0f || w[2] != 0.0f || w[3] != 0.0f;
+    };
+    if (hasWheel(params.gain) || hasWheel(params.lift) || hasWheel(params.gamma) || hasWheel(params.offset)) {
+        float gR = std::max(0.05f, 1.0f + (params.gain[0] + params.gain[3]) * 0.65f);
+        float gG = std::max(0.05f, 1.0f + (params.gain[1] + params.gain[3]) * 0.65f);
+        float gB = std::max(0.05f, 1.0f + (params.gain[2] + params.gain[3]) * 0.65f);
+        sr = clamp01(sr * gR);
+        sg = clamp01(sg * gG);
+        sb = clamp01(sb * gB);
+
+        float lR = (params.lift[0] + params.lift[3]) * 0.28f;
+        float lG = (params.lift[1] + params.lift[3]) * 0.28f;
+        float lB = (params.lift[2] + params.lift[3]) * 0.28f;
+        sr = clamp01(sr + lR * (1.0f - sr));
+        sg = clamp01(sg + lG * (1.0f - sg));
+        sb = clamp01(sb + lB * (1.0f - sb));
+
+        if (hasWheel(params.gamma)) {
+            float gmR = 1.0f / std::clamp(1.0f + (params.gamma[0] + params.gamma[3]) * 0.85f, 0.2f, 4.0f);
+            float gmG = 1.0f / std::clamp(1.0f + (params.gamma[1] + params.gamma[3]) * 0.85f, 0.2f, 4.0f);
+            float gmB = 1.0f / std::clamp(1.0f + (params.gamma[2] + params.gamma[3]) * 0.85f, 0.2f, 4.0f);
+            sr = clamp01(std::pow(sr, gmR));
+            sg = clamp01(std::pow(sg, gmG));
+            sb = clamp01(std::pow(sb, gmB));
+        }
+
+        sr = clamp01(sr + (params.offset[0] + params.offset[3]) * 0.25f);
+        sg = clamp01(sg + (params.offset[1] + params.offset[3]) * 0.25f);
+        sb = clamp01(sb + (params.offset[2] + params.offset[3]) * 0.25f);
+    }
+
     // 4. Saturation & Vibrance
     if (params.saturation != 0.0f || params.vibrance != 0.0f) {
         float luma = rec709Luma(sr, sg, sb);

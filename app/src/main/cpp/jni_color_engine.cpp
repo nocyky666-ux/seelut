@@ -1,6 +1,5 @@
 #include <jni.h>
 #include <android/bitmap.h>
-#include <cstring>
 #include <vector>
 
 #include "color_core.h"
@@ -10,6 +9,7 @@ namespace {
 void populateParams(
     JNIEnv* env,
     jfloatArray basicArray,
+    jfloatArray wheelsArray,
     jfloatArray hslArray,
     jbyteArray curveRgbaBytes,
     seelut::BasicGradeParams& params
@@ -35,6 +35,21 @@ void populateParams(
                 params.lutIntensity = ptr[12];
             }
             env->ReleaseFloatArrayElements(basicArray, ptr, JNI_ABORT);
+        }
+    }
+    if (wheelsArray != nullptr) {
+        jsize len = env->GetArrayLength(wheelsArray);
+        jfloat* ptr = env->GetFloatArrayElements(wheelsArray, nullptr);
+        if (ptr != nullptr) {
+            if (len >= 16) {
+                for (int i = 0; i < 4; ++i) {
+                    params.lift[i] = ptr[i];
+                    params.gamma[i] = ptr[4 + i];
+                    params.gain[i] = ptr[8 + i];
+                    params.offset[i] = ptr[12 + i];
+                }
+            }
+            env->ReleaseFloatArrayElements(wheelsArray, ptr, JNI_ABORT);
         }
     }
     if (hslArray != nullptr) {
@@ -80,6 +95,7 @@ Java_com_seelut_app_color_NativeColorBridge_nativeGradeBitmap(
     jobject srcBitmap,
     jobject dstBitmap,
     jfloatArray basicArray,
+    jfloatArray wheelsArray,
     jfloatArray hslArray,
     jbyteArray curveRgbaBytes,
     jfloatArray lutRgbArray,
@@ -107,7 +123,7 @@ Java_com_seelut_app_color_NativeColorBridge_nativeGradeBitmap(
     }
 
     seelut::BasicGradeParams params{};
-    populateParams(env, basicArray, hslArray, curveRgbaBytes, params);
+    populateParams(env, basicArray, wheelsArray, hslArray, curveRgbaBytes, params);
 
     const float* lutPtr = nullptr;
     jfloat* lockedLut = nullptr;
@@ -147,6 +163,7 @@ Java_com_seelut_app_color_NativeColorBridge_nativeBakeLut3D(
     JNIEnv* env,
     jobject /* thiz */,
     jfloatArray basicArray,
+    jfloatArray wheelsArray,
     jfloatArray hslArray,
     jbyteArray curveRgbaBytes,
     jfloatArray baseLutRgbArray,
@@ -156,7 +173,7 @@ Java_com_seelut_app_color_NativeColorBridge_nativeBakeLut3D(
     if (outLutSize < 2 || outLutSize > 65) return nullptr;
 
     seelut::BasicGradeParams params{};
-    populateParams(env, basicArray, hslArray, curveRgbaBytes, params);
+    populateParams(env, basicArray, wheelsArray, hslArray, curveRgbaBytes, params);
 
     const float* basePtr = nullptr;
     jfloat* lockedBase = nullptr;

@@ -18,6 +18,11 @@ struct BasicGradeParams {
     float vibrance = 0.0f;
     float fade = 0.0f;
     float lutIntensity = 1.0f;
+    // Color wheels: [r, g, b, luma]
+    float lift[4] = {};
+    float gamma[4] = {};
+    float gain[4] = {};
+    float offset[4] = {};
     // 8 bands: Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta
     float hslHue[8] = {};
     float hslSat[8] = {};
@@ -31,7 +36,6 @@ struct BasicGradeParams {
 
 void initIdentityCurves(BasicGradeParams& params);
 
-// Trilinear 3D LUT sample with exact texel-center alignment (input [0, 1]^3).
 void sampleLut3D(
     const float* lutRgb,
     int lutSize,
@@ -39,7 +43,6 @@ void sampleLut3D(
     float& outR, float& outG, float& outB
 );
 
-// Evaluate full color pipeline on a single sRGB [0, 1] pixel.
 void gradePixel(
     float r, float g, float b,
     const BasicGradeParams& params,
@@ -48,7 +51,6 @@ void gradePixel(
     float& outR, float& outG, float& outB
 );
 
-// Grade packed RGBA8888 buffer in place or to output buffer.
 void gradeRgba8(
     const uint8_t* srcRgba,
     uint8_t* dstRgba,
@@ -58,7 +60,6 @@ void gradeRgba8(
     int lutSize
 );
 
-// Bake current grade parameters (excluding spatial/blur effects) into an N^3 RGB float LUT.
 void bakeGradeToLut3D(
     const BasicGradeParams& params,
     const float* baseLutRgb,

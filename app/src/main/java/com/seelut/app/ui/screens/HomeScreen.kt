@@ -33,7 +33,8 @@ import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.seelut.app.R
 import com.seelut.app.project.SavedProject
 import com.seelut.app.ui.glass.GlassConfig
@@ -43,50 +44,57 @@ import com.seelut.app.ui.theme.LocalSeeLutColors
 import com.seelut.app.ui.theme.SeeLutType
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 @Composable
 fun HomeScreen(
-    backdrop: Backdrop,
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean,
     reduceMotion: Boolean,
     projects: List<SavedProject>,
     onPickPhoto: () -> Unit,
+    onPickVideo: () -> Unit,
     onOpenSamplePhoto: () -> Unit,
+    onOpenSampleVideo: () -> Unit,
     onOpenGlassSettings: () -> Unit,
     onToggleColorAccurate: () -> Unit,
     onOpenProject: (SavedProject) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSeeLutColors.current
+    // Isolated backdrop strictly on the wallpaper box behind the LazyColumn (never wrapping LiquidGlassCircleButtons)
+    val homeBackdrop = rememberLayerBackdrop()
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Ambient scenic backdrop for Clear Liquid Glass to refract naturally on Home
-        if (!colorAccurateMode) {
-            Image(
-                painter = painterResource(R.drawable.sample_scene),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color(0xFF0A0A0C).copy(alpha = 0.62f),
-                            0.42f to Color(0xFF0A0A0C).copy(alpha = 0.25f),
-                            1f to Color(0xFF0A0A0C).copy(alpha = 0.88f)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(homeBackdrop)
+        ) {
+            if (!colorAccurateMode) {
+                Image(
+                    painter = painterResource(R.drawable.sample_scene),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color(0xFF0A0A0C).copy(alpha = 0.62f),
+                                0.42f to Color(0xFF0A0A0C).copy(alpha = 0.25f),
+                                1f to Color(0xFF0A0A0C).copy(alpha = 0.88f)
+                            )
                         )
-                    )
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(palette.baseBackground)
-            )
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.baseBackground)
+                )
+            }
         }
 
         LazyColumn(
@@ -117,7 +125,7 @@ fun HomeScreen(
                             style = SeeLutType.LargeTitle.copy(color = Color.White)
                         )
                         BasicText(
-                            text = "Color grading manual · Clear Glass",
+                            text = "Foto, Video, Color Wheels & Masking",
                             style = SeeLutType.Footnote.copy(color = Color.White.copy(alpha = 0.78f))
                         )
                     }
@@ -125,7 +133,7 @@ fun HomeScreen(
             }
 
             item {
-                // Hero row of large circular Clear Glass controls matching Reference Image 2
+                // Hero row of circular Clear Glass controls (sibling of homeBackdrop)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -135,42 +143,42 @@ fun HomeScreen(
                 ) {
                     LiquidGlassCircleButton(
                         iconRes = R.drawable.ic_add,
-                        label = "Buka Foto",
-                        backdrop = backdrop,
+                        label = "Foto",
+                        backdrop = homeBackdrop,
                         config = glassConfig,
                         onClick = onPickPhoto,
-                        sizeDp = 78.dp,
+                        sizeDp = 76.dp,
                         colorAccurateMode = colorAccurateMode,
                         reduceMotion = reduceMotion,
                         isAccent = true
                     )
                     LiquidGlassCircleButton(
-                        iconRes = R.drawable.ic_photo,
-                        label = "Contoh",
-                        backdrop = backdrop,
+                        iconRes = R.drawable.ic_video,
+                        label = "Video",
+                        backdrop = homeBackdrop,
                         config = glassConfig,
-                        onClick = onOpenSamplePhoto,
-                        sizeDp = 78.dp,
+                        onClick = onPickVideo,
+                        sizeDp = 76.dp,
                         colorAccurateMode = colorAccurateMode,
                         reduceMotion = reduceMotion
                     )
                     LiquidGlassCircleButton(
                         iconRes = R.drawable.ic_glass,
                         label = "Kaca",
-                        backdrop = backdrop,
+                        backdrop = homeBackdrop,
                         config = glassConfig,
                         onClick = onOpenGlassSettings,
-                        sizeDp = 78.dp,
+                        sizeDp = 76.dp,
                         colorAccurateMode = colorAccurateMode,
                         reduceMotion = reduceMotion
                     )
                     LiquidGlassCircleButton(
                         iconRes = R.drawable.ic_eye,
                         label = if (colorAccurateMode) "Akurat" else "Netral",
-                        backdrop = backdrop,
+                        backdrop = homeBackdrop,
                         config = glassConfig,
                         onClick = onToggleColorAccurate,
-                        sizeDp = 78.dp,
+                        sizeDp = 76.dp,
                         colorAccurateMode = colorAccurateMode,
                         reduceMotion = reduceMotion,
                         isAccent = colorAccurateMode
@@ -180,15 +188,48 @@ fun HomeScreen(
 
             item {
                 StudioCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         BasicText(
-                            text = "Pipeline Warna Fase 1",
+                            text = "Pipeline Warna & Masking (Tanpa AI)",
                             style = SeeLutType.Headline.copy(color = palette.labelPrimary)
                         )
                         BasicText(
-                            text = "Render OpenGL ES 3.0 & C++ NDK (tanpa AI). Edit bersifat non-destruktif; preview dan export memakai shader yang sama.",
+                            text = "OpenGL ES 3.0 & C++ NDK. Mendukung Color Wheels (Lift/Gamma/Gain/Offset), Kurva, 8-band HSL, LUT .cube/.3dl/.look/Hald, serta Video Grading & Masking.",
                             style = SeeLutType.Footnote.copy(color = palette.labelSecondary)
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.secondarySurface)
+                                    .clickable(onClick = onOpenSamplePhoto),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = "Sampel Foto",
+                                    style = SeeLutType.Caption.copy(color = Color.White, fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.secondarySurface)
+                                    .clickable(onClick = onOpenSampleVideo),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = "Sampel Video",
+                                    style = SeeLutType.Caption.copy(color = Color.White, fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -261,24 +302,6 @@ fun HomeScreen(
                                 contentDescription = "Buka proyek",
                                 colorFilter = ColorFilter.tint(palette.accent),
                                 modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-            } else {
-                item {
-                    StudioCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            BasicText(
-                                text = "Belum ada proyek tersimpan",
-                                style = SeeLutType.Callout.copy(
-                                    color = palette.labelPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            )
-                            BasicText(
-                                text = "Pilih foto dari galeri atau ketuk Contoh untuk mulai melakukan color grading dan menyimpan hasil edit.",
-                                style = SeeLutType.Footnote.copy(color = palette.labelSecondary)
                             )
                         }
                     }

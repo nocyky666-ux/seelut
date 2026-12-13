@@ -2,10 +2,13 @@ package com.seelut.app.project
 
 import android.content.Context
 import com.seelut.app.color.ColorGradeParams
+import com.seelut.app.color.ColorWheelValue
 import com.seelut.app.color.CurvePoint
 import com.seelut.app.color.HslBandAdjustment
 import com.seelut.app.color.Lut3D
 import com.seelut.app.color.LutParser
+import com.seelut.app.color.MaskParams
+import com.seelut.app.color.MaskShapeType
 import com.seelut.app.ui.glass.GlassConfig
 import com.seelut.app.ui.glass.GlassPreset
 import org.json.JSONArray
@@ -141,6 +144,21 @@ class ProjectRepository(context: Context) {
         put("lutId", g.lutId ?: "")
         put("lutName", g.lutName ?: "")
         put("lutIntensity", g.lutIntensity.toDouble())
+        put("liftWheel", wheelToJson(g.liftWheel))
+        put("gammaWheel", wheelToJson(g.gammaWheel))
+        put("gainWheel", wheelToJson(g.gainWheel))
+        put("offsetWheel", wheelToJson(g.offsetWheel))
+        put("mask", JSONObject().apply {
+            put("type", g.mask.type.name)
+            put("cx", g.mask.centerX.toDouble())
+            put("cy", g.mask.centerY.toDouble())
+            put("rx", g.mask.radiusX.toDouble())
+            put("ry", g.mask.radiusY.toDouble())
+            put("angle", g.mask.angleDeg.toDouble())
+            put("feather", g.mask.feather.toDouble())
+            put("invert", g.mask.invert)
+            put("overlay", g.mask.showOverlay)
+        })
         put("masterCurve", curveToJson(g.masterCurve))
         put("redCurve", curveToJson(g.redCurve))
         put("greenCurve", curveToJson(g.greenCurve))
@@ -183,14 +201,53 @@ class ProjectRepository(context: Context) {
             saturation = o.optDouble("saturation", 0.0).toFloat(),
             vibrance = o.optDouble("vibrance", 0.0).toFloat(),
             fade = o.optDouble("fade", 0.0).toFloat(),
+            liftWheel = wheelFromJson(o.optJSONObject("liftWheel")),
+            gammaWheel = wheelFromJson(o.optJSONObject("gammaWheel")),
+            gainWheel = wheelFromJson(o.optJSONObject("gainWheel")),
+            offsetWheel = wheelFromJson(o.optJSONObject("offsetWheel")),
             masterCurve = curveFromJson(o.optJSONArray("masterCurve")),
             redCurve = curveFromJson(o.optJSONArray("redCurve")),
             greenCurve = curveFromJson(o.optJSONArray("greenCurve")),
             blueCurve = curveFromJson(o.optJSONArray("blueCurve")),
             hslBands = hsl,
+            mask = maskFromJson(o.optJSONObject("mask")),
             lutId = o.optString("lutId").takeIf { it.isNotBlank() },
             lutName = o.optString("lutName").takeIf { it.isNotBlank() },
             lutIntensity = o.optDouble("lutIntensity", 1.0).toFloat()
+        )
+    }
+
+    private fun wheelToJson(w: ColorWheelValue): JSONObject = JSONObject().apply {
+        put("r", w.r.toDouble())
+        put("g", w.g.toDouble())
+        put("b", w.b.toDouble())
+        put("l", w.luma.toDouble())
+    }
+
+    private fun wheelFromJson(o: JSONObject?): ColorWheelValue {
+        if (o == null) return ColorWheelValue()
+        return ColorWheelValue(
+            r = o.optDouble("r", 0.0).toFloat(),
+            g = o.optDouble("g", 0.0).toFloat(),
+            b = o.optDouble("b", 0.0).toFloat(),
+            luma = o.optDouble("l", 0.0).toFloat()
+        )
+    }
+
+    private fun maskFromJson(o: JSONObject?): MaskParams {
+        if (o == null) return MaskParams()
+        val type = runCatching { MaskShapeType.valueOf(o.optString("type", MaskShapeType.NONE.name)) }
+            .getOrDefault(MaskShapeType.NONE)
+        return MaskParams(
+            type = type,
+            centerX = o.optDouble("cx", 0.5).toFloat(),
+            centerY = o.optDouble("cy", 0.5).toFloat(),
+            radiusX = o.optDouble("rx", 0.35).toFloat(),
+            radiusY = o.optDouble("ry", 0.35).toFloat(),
+            angleDeg = o.optDouble("angle", 0.0).toFloat(),
+            feather = o.optDouble("feather", 0.25).toFloat(),
+            invert = o.optBoolean("invert", false),
+            showOverlay = o.optBoolean("overlay", true)
         )
     }
 

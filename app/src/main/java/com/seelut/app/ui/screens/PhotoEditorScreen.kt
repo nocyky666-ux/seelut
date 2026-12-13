@@ -36,7 +36,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.seelut.app.R
 import com.seelut.app.color.ColorGradeParams
 import com.seelut.app.color.CurveChannel
@@ -55,8 +55,10 @@ import kotlin.math.roundToInt
 
 private enum class PhotoToolSection(val label: String, val iconRes: Int) {
     BASIC("Dasar", R.drawable.ic_sliders),
+    WHEELS("Roda", R.drawable.ic_color),
     CURVES("Kurva", R.drawable.ic_curve),
-    HSL("HSL", R.drawable.ic_hsl)
+    HSL("HSL", R.drawable.ic_hsl),
+    MASK("Mask", R.drawable.ic_mask)
 }
 
 @Composable
@@ -76,7 +78,6 @@ fun PhotoEditorScreen(
     onSplitPositionChange: (Float) -> Unit,
     onPickPhoto: () -> Unit,
     onToggleColorAccurate: () -> Unit,
-    backdrop: Backdrop,
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean,
     reduceMotion: Boolean,
@@ -84,6 +85,7 @@ fun PhotoEditorScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSeeLutColors.current
+    val panelBackdrop = rememberCanvasBackdrop { drawRect(palette.elevatedSurface) }
     var activeSection by remember { mutableStateOf(PhotoToolSection.BASIC) }
     var activeCurveChannel by remember { mutableStateOf(CurveChannel.MASTER) }
     var activeHslBandIndex by remember { mutableIntStateOf(0) }
@@ -101,37 +103,42 @@ fun PhotoEditorScreen(
             splitEnabled = splitEnabled,
             splitPosition = splitPosition,
             onSplitPositionChange = onSplitPositionChange,
-            backdrop = backdrop,
             glassConfig = glassConfig,
             colorAccurateMode = colorAccurateMode,
             reduceMotion = reduceMotion,
-            onPickPhoto = onPickPhoto,
+            onPickMedia = onPickPhoto,
             onToggleSplit = onToggleSplit,
             onToggleHistogram = onToggleHistogram,
             onToggleColorAccurate = onToggleColorAccurate,
             onExportClick = { showExportPanel = !showExportPanel },
+            pickButtonLabel = "Foto",
+            mask = grade.mask,
+            onMaskCenterChange = { cx, cy ->
+                onGradeChange(grade.copy(mask = grade.mask.copy(centerX = cx, centerY = cy)))
+            },
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.47f)
+                .weight(0.46f)
         )
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.53f)
+                .weight(0.54f)
                 .background(palette.elevatedSurface)
                 .border(0.5.dp, palette.hairline, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
         ) {
-            // Section selector + Reset / Save actions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
                         .clip(RoundedCornerShape(14.dp))
                         .background(palette.secondarySurface)
                         .padding(3.dp),
@@ -141,7 +148,7 @@ fun PhotoEditorScreen(
                         val selected = section == activeSection
                         Row(
                             modifier = Modifier
-                                .height(40.dp)
+                                .height(38.dp)
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (selected) palette.accent else Color.Transparent)
                                 .clickable { activeSection = section }
@@ -166,25 +173,28 @@ fun PhotoEditorScreen(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.padding(start = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Box(
                         modifier = Modifier
-                            .height(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
                             .background(palette.secondarySurface)
                             .clickable(onClick = onSaveProject)
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         BasicText("Simpan", style = SeeLutType.Caption.copy(color = Color.White))
                     }
                     Box(
                         modifier = Modifier
-                            .height(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
                             .background(palette.secondarySurface)
                             .clickable(onClick = onResetAll)
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         BasicText("Reset", style = SeeLutType.Caption.copy(color = palette.labelSecondary))
@@ -210,7 +220,7 @@ fun PhotoEditorScreen(
                             ExportImageFormat.entries.forEach { fmt ->
                                 LiquidGlassButton(
                                     label = fmt.ext.uppercase(Locale.US),
-                                    backdrop = backdrop,
+                                    backdrop = panelBackdrop,
                                     config = glassConfig,
                                     onClick = {
                                         showExportPanel = false
@@ -243,140 +253,32 @@ fun PhotoEditorScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         item {
-                            LiquidGlassSlider(
-                                label = "Exposure",
-                                value = grade.exposure,
-                                defaultValue = 0f,
-                                valueRange = -3f..3f,
-                                onValueChange = { onGradeChange(grade.copy(exposure = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { String.format(Locale.US, "%+.2f EV", it) },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Brightness",
-                                value = grade.brightness,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(brightness = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Contrast",
-                                value = grade.contrast,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(contrast = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Highlights",
-                                value = grade.highlights,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(highlights = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Shadows",
-                                value = grade.shadows,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(shadows = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Whites",
-                                value = grade.whites,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(whites = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Blacks",
-                                value = grade.blacks,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(blacks = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Temperature",
-                                value = grade.temperature,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(temperature = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Tint",
-                                value = grade.tint,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(tint = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Saturation",
-                                value = grade.saturation,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(saturation = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Vibrance",
-                                value = grade.vibrance,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { onGradeChange(grade.copy(vibrance = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Fade",
-                                value = grade.fade,
-                                defaultValue = 0f,
-                                valueRange = 0f..1f,
-                                onValueChange = { onGradeChange(grade.copy(fade = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}%" },
+                            BasicAdjustmentsSliders(
+                                grade = grade,
+                                onGradeChange = onGradeChange,
+                                backdrop = panelBackdrop,
+                                glassConfig = glassConfig,
                                 colorAccurateMode = colorAccurateMode
                             )
                         }
                         item { Spacer(Modifier.height(12.dp)) }
+                    }
+                }
+
+                PhotoToolSection.WHEELS -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp)
+                    ) {
+                        item {
+                            ColorWheelPanel(
+                                grade = grade,
+                                onGradeChange = onGradeChange,
+                                backdrop = panelBackdrop,
+                                glassConfig = glassConfig,
+                                colorAccurateMode = colorAccurateMode
+                            )
+                        }
                     }
                 }
 
@@ -449,106 +351,289 @@ fun PhotoEditorScreen(
                 }
 
                 PhotoToolSection.HSL -> {
-                    val bands = HslBandName.entries
-                    val currentBand = grade.hslBands.getOrElse(activeHslBandIndex) { HslBandAdjustment() }
-                    val bandColors = listOf(
-                        Color(0xFFFF3B30),
-                        Color(0xFFFF9500),
-                        Color(0xFFFFCC00),
-                        Color(0xFF34C759),
-                        Color(0xFF32ADE6),
-                        Color(0xFF0A84FF),
-                        Color(0xFFAF52DE),
-                        Color(0xFFFF2D55)
+                    HslMixerSection(
+                        grade = grade,
+                        activeBandIndex = activeHslBandIndex,
+                        onSelectBand = { activeHslBandIndex = it },
+                        onGradeChange = onGradeChange,
+                        backdrop = panelBackdrop,
+                        glassConfig = glassConfig,
+                        colorAccurateMode = colorAccurateMode
                     )
+                }
 
+                PhotoToolSection.MASK -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp)
                     ) {
                         item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                bands.forEachIndexed { idx, band ->
-                                    val selected = idx == activeHslBandIndex
-                                    Row(
-                                        modifier = Modifier
-                                            .height(44.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (selected) palette.accent.copy(alpha = 0.28f) else palette.secondarySurface)
-                                            .border(
-                                                if (selected) 1.dp else 0.5.dp,
-                                                if (selected) palette.accent else palette.hairline,
-                                                RoundedCornerShape(12.dp)
-                                            )
-                                            .clickable { activeHslBandIndex = idx }
-                                            .padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .clip(CircleShape)
-                                                .background(bandColors[idx])
-                                        )
-                                        BasicText(
-                                            text = band.label,
-                                            style = SeeLutType.Caption.copy(color = Color.White)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        item {
-                            val updateBand: (HslBandAdjustment) -> Unit = { next ->
-                                val list = grade.hslBands.toMutableList()
-                                list[activeHslBandIndex] = next
-                                onGradeChange(grade.copy(hslBands = list))
-                            }
-                            LiquidGlassSlider(
-                                label = "Hue (${bands[activeHslBandIndex].label})",
-                                value = currentBand.hueShift,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { updateBand(currentBand.copy(hueShift = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 30).roundToInt()}°" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Saturation",
-                                value = currentBand.satShift,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { updateBand(currentBand.copy(satShift = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
-                                colorAccurateMode = colorAccurateMode
-                            )
-                            LiquidGlassSlider(
-                                label = "Luminance",
-                                value = currentBand.lumShift,
-                                defaultValue = 0f,
-                                valueRange = -1f..1f,
-                                onValueChange = { updateBand(currentBand.copy(lumShift = it)) },
-                                backdrop = backdrop,
-                                config = glassConfig,
-                                valueFormatter = { "${(it * 100).roundToInt()}" },
+                            MaskEditorPanel(
+                                mask = grade.mask,
+                                onMaskChange = { nextMask -> onGradeChange(grade.copy(mask = nextMask)) },
+                                backdrop = panelBackdrop,
+                                glassConfig = glassConfig,
                                 colorAccurateMode = colorAccurateMode
                             )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun BasicAdjustmentsSliders(
+    grade: ColorGradeParams,
+    onGradeChange: (ColorGradeParams) -> Unit,
+    backdrop: com.kyant.backdrop.Backdrop,
+    glassConfig: GlassConfig,
+    colorAccurateMode: Boolean
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        LiquidGlassSlider(
+            label = "Exposure",
+            value = grade.exposure,
+            defaultValue = 0f,
+            valueRange = -3f..3f,
+            onValueChange = { onGradeChange(grade.copy(exposure = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { String.format(Locale.US, "%+.2f EV", it) },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Brightness",
+            value = grade.brightness,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(brightness = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Contrast",
+            value = grade.contrast,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(contrast = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Highlights",
+            value = grade.highlights,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(highlights = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Shadows",
+            value = grade.shadows,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(shadows = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Whites",
+            value = grade.whites,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(whites = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Blacks",
+            value = grade.blacks,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(blacks = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Temperature",
+            value = grade.temperature,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(temperature = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Tint",
+            value = grade.tint,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(tint = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Saturation",
+            value = grade.saturation,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(saturation = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Vibrance",
+            value = grade.vibrance,
+            defaultValue = 0f,
+            valueRange = -1f..1f,
+            onValueChange = { onGradeChange(grade.copy(vibrance = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}" },
+            colorAccurateMode = colorAccurateMode
+        )
+        LiquidGlassSlider(
+            label = "Fade",
+            value = grade.fade,
+            defaultValue = 0f,
+            valueRange = 0f..1f,
+            onValueChange = { onGradeChange(grade.copy(fade = it)) },
+            backdrop = backdrop,
+            config = glassConfig,
+            valueFormatter = { "${(it * 100).roundToInt()}%" },
+            colorAccurateMode = colorAccurateMode
+        )
+    }
+}
+
+@Composable
+fun HslMixerSection(
+    grade: ColorGradeParams,
+    activeBandIndex: Int,
+    onSelectBand: (Int) -> Unit,
+    onGradeChange: (ColorGradeParams) -> Unit,
+    backdrop: com.kyant.backdrop.Backdrop,
+    glassConfig: GlassConfig,
+    colorAccurateMode: Boolean
+) {
+    val palette = LocalSeeLutColors.current
+    val bands = HslBandName.entries
+    val currentBand = grade.hslBands.getOrElse(activeBandIndex) { HslBandAdjustment() }
+    val bandColors = listOf(
+        Color(0xFFFF3B30),
+        Color(0xFFFF9500),
+        Color(0xFFFFCC00),
+        Color(0xFF34C759),
+        Color(0xFF32ADE6),
+        Color(0xFF0A84FF),
+        Color(0xFFAF52DE),
+        Color(0xFFFF2D55)
+    )
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                bands.forEachIndexed { idx, band ->
+                    val selected = idx == activeBandIndex
+                    Row(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.accent.copy(alpha = 0.28f) else palette.secondarySurface)
+                            .border(
+                                if (selected) 1.dp else 0.5.dp,
+                                if (selected) palette.accent else palette.hairline,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onSelectBand(idx) }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(bandColors[idx])
+                        )
+                        BasicText(
+                            text = band.label,
+                            style = SeeLutType.Caption.copy(color = Color.White)
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            val updateBand: (HslBandAdjustment) -> Unit = { next ->
+                val list = grade.hslBands.toMutableList()
+                list[activeBandIndex] = next
+                onGradeChange(grade.copy(hslBands = list))
+            }
+            LiquidGlassSlider(
+                label = "Hue (${bands[activeBandIndex].label})",
+                value = currentBand.hueShift,
+                defaultValue = 0f,
+                valueRange = -1f..1f,
+                onValueChange = { updateBand(currentBand.copy(hueShift = it)) },
+                backdrop = backdrop,
+                config = glassConfig,
+                valueFormatter = { "${(it * 30).roundToInt()}°" },
+                colorAccurateMode = colorAccurateMode
+            )
+            LiquidGlassSlider(
+                label = "Saturation",
+                value = currentBand.satShift,
+                defaultValue = 0f,
+                valueRange = -1f..1f,
+                onValueChange = { updateBand(currentBand.copy(satShift = it)) },
+                backdrop = backdrop,
+                config = glassConfig,
+                valueFormatter = { "${(it * 100).roundToInt()}" },
+                colorAccurateMode = colorAccurateMode
+            )
+            LiquidGlassSlider(
+                label = "Luminance",
+                value = currentBand.lumShift,
+                defaultValue = 0f,
+                valueRange = -1f..1f,
+                onValueChange = { updateBand(currentBand.copy(lumShift = it)) },
+                backdrop = backdrop,
+                config = glassConfig,
+                valueFormatter = { "${(it * 100).roundToInt()}" },
+                colorAccurateMode = colorAccurateMode
+            )
         }
     }
 }

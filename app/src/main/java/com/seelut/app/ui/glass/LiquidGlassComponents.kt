@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.colorControls
@@ -79,6 +81,7 @@ import kotlin.math.roundToInt
 
 /**
  * Core Liquid Glass chrome surface following See LUT Clear default + Backdrop 2.0.2 lens/blur/fallback.
+ * Note: callers must ensure [backdrop] is never an ancestor layerBackdrop wrapping this node.
  */
 @Composable
 fun Modifier.liquidGlassSurface(
@@ -174,7 +177,6 @@ fun Modifier.liquidGlassSurface(
             },
             exportedBackdrop = exportedBackdrop,
             onDrawSurface = {
-                // Protective subtle veil on Clear glass ensures white labels remain legible over bright photos
                 val veilAlpha = if (isApi31Plus) {
                     config.surfaceVeilAlpha()
                 } else {
@@ -359,8 +361,8 @@ data class LiquidTabItem(
 )
 
 /**
- * Floating Liquid Glass capsule tab bar with sliding translucent active indicator pill
- * (matching Reference Image 3: 832e7ce5778234b8961af87e6a962aaa.jpg).
+ * Floating Liquid Glass capsule tab bar with sliding translucent active indicator pill.
+ * Uses a child Box inside BoxWithConstraints for drawBackdrop (never directly on SubcomposeLayout).
  */
 @Composable
 fun LiquidGlassTabBar(
@@ -392,103 +394,108 @@ fun LiquidGlassTabBar(
     }
 
     BoxWithConstraints(
-        modifier = modifier
-            .height(66.dp)
-            .liquidGlassSurface(
-                backdrop = backdrop,
-                config = config,
-                shape = { Capsule() },
-                colorAccurateMode = colorAccurateMode
-            )
-            .padding(4.dp)
+        modifier = modifier.height(66.dp)
     ) {
         val count = tabs.size.coerceAtLeast(1)
         val density = LocalDensity.current
-        val containerWidthPx = with(density) { maxWidth.toPx() }
-        val tabWidthDp = maxWidth / count
+        val innerWidthDp = maxWidth - 8.dp
+        val containerWidthPx = with(density) { innerWidthDp.toPx() }.coerceAtLeast(1f)
+        val tabWidthDp = innerWidthDp / count
         val tabWidthPx = containerWidthPx / count
 
-        // Sliding dark translucent active capsule indicator
-        val indicatorOffsetPx = (animatedIndex.value * tabWidthPx).roundToInt()
         Box(
-            Modifier
-                .offset { IntOffset(indicatorOffsetPx, 0) }
-                .width(tabWidthDp)
-                .fillMaxHeight()
-                .clip(Capsule())
-                .background(
-                    if (colorAccurateMode) Color.White.copy(alpha = 0.16f)
-                    else Color(0xFF14161A).copy(alpha = 0.56f)
-                )
-                .border(0.5.dp, Color.White.copy(alpha = 0.25f), Capsule())
-        )
-
-        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(count) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { isDragging = true },
-                        onDragEnd = {
-                            isDragging = false
-                            val snapped = animatedIndex.value.roundToInt().coerceIn(0, count - 1)
-                            if (snapped != selectedIndex) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(snapped)
-                            } else {
-                                scope.launch {
-                                    animatedIndex.animateTo(snapped.toFloat(), spring(0.7f, 350f))
-                                }
-                            }
-                        },
-                        onDragCancel = { isDragging = false },
-                        onHorizontalDrag = { _, dragAmount ->
-                            val deltaIdx = dragAmount / tabWidthPx
-                            val next = (animatedIndex.value + deltaIdx).coerceIn(0f, (count - 1).toFloat())
-                            scope.launch { animatedIndex.snapTo(next) }
-                        }
-                    )
-                },
-            verticalAlignment = Alignment.CenterVertically
+                .liquidGlassSurface(
+                    backdrop = backdrop,
+                    config = config,
+                    shape = { Capsule() },
+                    colorAccurateMode = colorAccurateMode
+                )
+                .padding(4.dp)
         ) {
-            tabs.forEachIndexed { idx, tab ->
-                val isSelected = idx == selectedIndex
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(Capsule())
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = {
-                                if (idx != selectedIndex) {
+            val indicatorOffsetPx = (animatedIndex.value * tabWidthPx).roundToInt()
+            Box(
+                Modifier
+                    .offset { IntOffset(indicatorOffsetPx, 0) }
+                    .width(tabWidthDp)
+                    .fillMaxHeight()
+                    .clip(Capsule())
+                    .background(
+                        if (colorAccurateMode) Color.White.copy(alpha = 0.16f)
+                        else Color(0xFF14161A).copy(alpha = 0.56f)
+                    )
+                    .border(0.5.dp, Color.White.copy(alpha = 0.25f), Capsule())
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(count, tabWidthPx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { isDragging = true },
+                            onDragEnd = {
+                                isDragging = false
+                                val snapped = animatedIndex.value.roundToInt().coerceIn(0, count - 1)
+                                if (snapped != selectedIndex) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(idx)
+                                    onSelect(snapped)
+                                } else {
+                                    scope.launch {
+                                        animatedIndex.animateTo(snapped.toFloat(), spring(0.7f, 350f))
+                                    }
                                 }
+                            },
+                            onDragCancel = { isDragging = false },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaIdx = dragAmount / tabWidthPx
+                                val next = (animatedIndex.value + deltaIdx).coerceIn(0f, (count - 1).toFloat())
+                                scope.launch { animatedIndex.snapTo(next) }
                             }
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
-                ) {
-                    Image(
-                        painter = painterResource(tab.iconRes),
-                        contentDescription = tab.label,
-                        colorFilter = ColorFilter.tint(
-                            if (isSelected) Color.White else Color.White.copy(alpha = 0.78f)
-                        ),
-                        modifier = Modifier.size(22.dp)
-                    )
-                    BasicText(
-                        text = tab.label,
-                        style = TextStyle(
-                            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.80f),
-                            fontSize = 11.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        maxLines = 1
-                    )
+                        )
+                    },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEachIndexed { idx, tab ->
+                    val isSelected = idx == selectedIndex
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(Capsule())
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = {
+                                    if (idx != selectedIndex) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelect(idx)
+                                    }
+                                }
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+                    ) {
+                        Image(
+                            painter = painterResource(tab.iconRes),
+                            contentDescription = tab.label,
+                            colorFilter = ColorFilter.tint(
+                                if (isSelected) Color.White else Color.White.copy(alpha = 0.78f)
+                            ),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        BasicText(
+                            text = tab.label,
+                            style = TextStyle(
+                                color = if (isSelected) Color.White else Color.White.copy(alpha = 0.80f),
+                                fontSize = 10.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -496,7 +503,8 @@ fun LiquidGlassTabBar(
 }
 
 /**
- * Slider with floating glass value bubble when dragged and double-tap to reset.
+ * Slider with self-contained trackBackdrop (zero external backdrop recursion),
+ * floating glass value bubble when dragged, and double-tap to reset.
  */
 @Composable
 fun LiquidGlassSlider(
@@ -516,6 +524,7 @@ fun LiquidGlassSlider(
     var isDragging by remember { mutableStateOf(false) }
     var currentVal by remember { mutableFloatStateOf(value) }
     currentVal = value
+    val trackBackdrop = rememberLayerBackdrop()
 
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f)
     val progress = ((value - valueRange.start) / span).coerceIn(0f, 1f)
@@ -544,7 +553,7 @@ fun LiquidGlassSlider(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp) // Minimum 48dp Android touch target
+                .height(48.dp)
                 .pointerInput(valueRange, defaultValue) {
                     detectTapGestures(
                         onDoubleTap = {
@@ -566,6 +575,7 @@ fun LiquidGlassSlider(
                         onDragEnd = { isDragging = false },
                         onDragCancel = { isDragging = false },
                         onHorizontalDrag = { change, _ ->
+                            change.consume()
                             val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                             val updated = valueRange.start + frac * span
                             onValueChange(updated)
@@ -580,11 +590,12 @@ fun LiquidGlassSlider(
             val thumbPx = with(density) { thumbSize.toPx() }
             val thumbOffsetPx = ((trackPx - thumbPx) * progress).roundToInt().coerceAtLeast(0)
 
-            // Track
+            // Isolated track LayerBackdrop (never wraps the thumb/bubble)
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
+                    .layerBackdrop(trackBackdrop)
             ) {
                 val cy = size.height / 2f
                 drawLine(
@@ -606,14 +617,14 @@ fun LiquidGlassSlider(
                 )
             }
 
-            // Glass thumb
+            // Glass thumb as sibling of trackBackdrop
             Box(
                 modifier = Modifier
                     .offset { IntOffset(thumbOffsetPx, 0) }
                     .size(thumbSize)
                     .liquidGlassSurface(
-                        backdrop = backdrop,
-                        config = config.copy(cornerRadiusDp = 13f, blurDp = config.blurDp.coerceAtMost(8f)),
+                        backdrop = trackBackdrop,
+                        config = config.copy(cornerRadiusDp = 13f, blurDp = config.blurDp.coerceAtMost(6f)),
                         shape = { CircleShape },
                         colorAccurateMode = colorAccurateMode,
                         pressScale = if (isDragging) 1.2f else 1f,
@@ -621,13 +632,12 @@ fun LiquidGlassSlider(
                     )
             )
 
-            // Floating glass value bubble while dragging
             if (isDragging) {
                 Box(
                     modifier = Modifier
                         .offset { IntOffset((thumbOffsetPx - 18).coerceIn(0, (trackPx - 72).toInt().coerceAtLeast(0)), -88) }
                         .liquidGlassSurface(
-                            backdrop = backdrop,
+                            backdrop = trackBackdrop,
                             config = config,
                             shape = { Capsule() },
                             colorAccurateMode = colorAccurateMode
@@ -645,9 +655,6 @@ fun LiquidGlassSlider(
     }
 }
 
-/**
- * Opaque content card (never frosted glass on content layer, per Apple HIG & Liquid Glass skill).
- */
 @Composable
 fun StudioCard(
     modifier: Modifier = Modifier,

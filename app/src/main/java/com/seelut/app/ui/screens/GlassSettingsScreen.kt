@@ -29,8 +29,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.seelut.app.R
 import com.seelut.app.ui.glass.GlassConfig
@@ -46,7 +46,6 @@ import kotlin.math.roundToInt
 
 @Composable
 fun GlassSettingsScreen(
-    backdrop: Backdrop,
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean,
     reduceMotion: Boolean,
@@ -56,6 +55,7 @@ fun GlassSettingsScreen(
 ) {
     val palette = LocalSeeLutColors.current
     val previewBackdrop = rememberLayerBackdrop()
+    val panelBackdrop = rememberCanvasBackdrop { drawRect(palette.baseBackground) }
 
     Column(
         modifier = modifier
@@ -154,7 +154,7 @@ fun GlassSettingsScreen(
                     )
                     LiquidGlassButton(
                         label = "Reset",
-                        backdrop = backdrop,
+                        backdrop = panelBackdrop,
                         config = glassConfig,
                         onClick = onReset,
                         iconRes = R.drawable.ic_reset,
@@ -208,7 +208,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.transparency,
                             valueRange = 0f..1f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, transparency = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${(it * 100).roundToInt()}%" },
                             colorAccurateMode = colorAccurateMode
@@ -219,7 +219,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.blurDp,
                             valueRange = 0f..40f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, blurDp = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${it.roundToInt()} dp" },
                             colorAccurateMode = colorAccurateMode
@@ -230,7 +230,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.refraction,
                             valueRange = 0f..100f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, refraction = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${it.roundToInt()}" },
                             colorAccurateMode = colorAccurateMode
@@ -241,7 +241,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.rimWidthDp,
                             valueRange = 0f..3f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, rimWidthDp = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { String.format(java.util.Locale.US, "%.1f dp", it) },
                             colorAccurateMode = colorAccurateMode
@@ -252,7 +252,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.rimShine,
                             valueRange = 0f..1f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, rimShine = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${(it * 100).roundToInt()}%" },
                             colorAccurateMode = colorAccurateMode
@@ -263,7 +263,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.chromaticDispersion,
                             valueRange = 0f..1f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, chromaticDispersion = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${(it * 100).roundToInt()}%" },
                             colorAccurateMode = colorAccurateMode
@@ -326,7 +326,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.tintStrength,
                             valueRange = 0f..0.6f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, tintStrength = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${(it * 100).roundToInt()}%" },
                             colorAccurateMode = colorAccurateMode
@@ -337,7 +337,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.backdropSaturation,
                             valueRange = 0.5f..2.0f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, backdropSaturation = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${(it * 100).roundToInt()}%" },
                             colorAccurateMode = colorAccurateMode
@@ -348,7 +348,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.cornerRadiusDp,
                             valueRange = 4f..40f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, cornerRadiusDp = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${it.roundToInt()} dp" },
                             colorAccurateMode = colorAccurateMode
@@ -359,7 +359,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.shadowStrength,
                             valueRange = 0f..0.6f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, shadowStrength = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${(it * 100).roundToInt()}%" },
                             colorAccurateMode = colorAccurateMode
@@ -370,7 +370,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.animationSpeed,
                             valueRange = 0.5f..1.5f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, animationSpeed = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { String.format(java.util.Locale.US, "%.2fx", it) },
                             colorAccurateMode = colorAccurateMode
@@ -381,7 +381,7 @@ fun GlassSettingsScreen(
                             defaultValue = GlassConfig.Clear.springFlexibility,
                             valueRange = 0.2f..1.0f,
                             onValueChange = { onConfigChange(glassConfig.copy(preset = GlassPreset.CUSTOM, springFlexibility = it)) },
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             valueFormatter = { "${(it * 100).roundToInt()}%" },
                             colorAccurateMode = colorAccurateMode

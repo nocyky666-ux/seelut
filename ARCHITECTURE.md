@@ -1,12 +1,10 @@
 # Arsitektur & Rencana Fase 1 — See LUT
 
 ## 1. Arsitektur Inti
-- **Pendekatan 100% Tanpa AI:** Seluruh pemrosesan warna menggunakan matematika deterministik (float32 linear/sRGB, Fritsch-Carlson spline, interpolasi trilinear 3D LUT, 8-band HSL).
-- **Single Color Pipeline (Preview == Export):** `app/src/main/res/raw/color_pipeline.frag` (GLSL ES 3.00) dijalankan melalui OpenGL ES offscreen EGL (`GlesColorRenderer.kt`) baik untuk preview interaktif (`1280px`) maupun export resolusi penuh (`JPG/PNG/WebP`).
-- **C++ NDK Core (`libseelut_color.so`):** `color_core.cpp` menyediakan paritas matematika C++17 untuk pemrosesan bitmap cepat & baking LUT `.cube` (17/33/65 titik) serta fallback jika konteks GL tidak tersedia.
-- **Two-Layer Liquid Glass UI:** Menggunakan `io.github.kyant0:backdrop:2.0.2`:
-  - **Content Layer:** Foto yang dinilai selalu bebas dari blur/kaca (`PhotoPreviewStage`) dan panel editor memakai permukaan solid/elevated (`#161619` atau `#2B2B2D` pada Mode Akurat Warna `#808080`).
-  - **Functional Chrome Layer:** Floating capsule tab bar (`LiquidGlassTabBar`), tombol bulat besar (`LiquidGlassCircleButton`), tombol kapsul (`LiquidGlassButton`), dan gelembung nilai slider (`LiquidGlassSlider`) memakai **Clear Glass** default (`92%` transparansi, `2dp` blur, `70` refraksi lensa).
+- **Pendekatan 100% Tanpa AI:** Seluruh pemrosesan warna menggunakan matematika deterministik (float32 linear/sRGB, Color Wheels Lift/Gamma/Gain/Offset, Fritsch-Carlson spline, interpolasi trilinear 3D LUT, 8-band HSL, serta masking geometris manual).
+- **Single Color Pipeline (Preview == Export):** `app/src/main/res/raw/color_pipeline.frag` (GLSL ES 3.00) dijalankan melalui OpenGL ES offscreen EGL (`GlesColorRenderer.kt`) untuk preview foto/video, export foto resolusi penuh (`JPG/PNG/WebP`), maupun export video H.264 MP4 (`VideoEngine.kt` + audio track pass-through).
+- **C++ NDK Core (`libseelut_color.so`):** `color_core.cpp` menyediakan paritas matematika C++17 untuk pemrosesan bitmap cepat & baking LUT `.cube` (17/33/65 titik).
+- **Two-Layer Liquid Glass UI (Zero Self-Recursion):** Menggunakan `io.github.kyant0:backdrop:2.0.2`. Setiap `layerBackdrop` hanya membungkus layer latar/media murni, sementara elemen `drawBackdrop` berada di layer sibling (atau `rememberCanvasBackdrop` pada panel solid) sehingga tidak pernah terjadi self-recording `GraphicsLayer` pada frame pertama.
 
 ## 2. Daftar Library & Lisensi
 | Library | Versi | Lisensi | Fungsi |

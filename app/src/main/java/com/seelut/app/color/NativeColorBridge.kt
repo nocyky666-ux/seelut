@@ -2,13 +2,16 @@ package com.seelut.app.color
 
 import android.graphics.Bitmap
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
- * Bridge to libseelut_color.so (C++ NDK) with pure-Kotlin parity fallback for JVM unit tests.
+ * Bridge to libseelut_color.so (C++ NDK) with pure-Kotlin parity fallback for JVM unit tests and masking.
  */
 object NativeColorBridge {
 
@@ -23,6 +26,7 @@ object NativeColorBridge {
         srcBitmap: Bitmap,
         dstBitmap: Bitmap,
         basicArray: FloatArray,
+        wheelsArray: FloatArray,
         hslArray: FloatArray,
         curveRgbaBytes: ByteArray,
         lutRgbArray: FloatArray?,
@@ -31,6 +35,7 @@ object NativeColorBridge {
 
     private external fun nativeBakeLut3D(
         basicArray: FloatArray,
+        wheelsArray: FloatArray,
         hslArray: FloatArray,
         curveRgbaBytes: ByteArray,
         baseLutRgbArray: FloatArray?,
@@ -42,16 +47,19 @@ object NativeColorBridge {
         src: Bitmap,
         dst: Bitmap,
         params: ColorGradeParams,
-        lut: Lut3D?
+        lut: Lut3D?,
+        includeMaskOverlay: Boolean = false
     ): Boolean {
         val basic = params.toBasicFloatArray()
+        val wheels = params.toWheelsFloatArray()
         val hsl = params.toHslFloatArray()
         val curves = params.buildCurveRgbaBytes()
-        if (isNativeLoaded) {
+        if (isNativeLoaded && params.mask.type == MaskShapeType.NONE) {
             val rc = nativeGradeBitmap(
                 src,
                 dst,
                 basic,
+                wheels,
                 hsl,
                 curves,
                 lut?.rgb,
@@ -63,7 +71,7 @@ object NativeColorBridge {
         val h = src.height
         val pixels = IntArray(w * h)
         src.getPixels(pixels, 0, w, 0, 0, w, h)
-        gradeArgbPixelsKotlin(pixels, params, lut)
+        gradeArgbPixelsKotlin(pixels, w, h, params, lut, includeMaskOverlay)
         dst.setPixels(pixels, 0, w, 0, 0, w, h)
         return true
     }
@@ -76,10 +84,11 @@ object NativeColorBridge {
     ): Lut3D {
         require(outSize in setOf(17, 33, 65)) { "Supported LUT sizes are 17, 33, or 65" }
         val basic = params.toBasicFloatArray()
+        val wheels = params.toWheelsFloatArray()
         val hsl = params.toHslFloatArray()
         val curves = params.buildCurveRgbaBytes()
         val nativeBaked = if (isNativeLoaded) {
-            nativeBakeLut3D(basic, hsl, curves, baseLut?.rgb, baseLut?.size ?: 0, outSize)
+            nativeBakeLut3D(basic, wheels, hsl, curves, baseLut?.rgb, baseLut?.size ?: 0, outSize)
         } else {
             null
         }
@@ -93,21 +102,81 @@ object NativeColorBridge {
         )
     }
 
-    fun gradeArgbPixelsKotlin(pixels: IntArray, params: ColorGradeParams, lut: Lut3D?) {
+    fun gradeArgbPixelsKotlin(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        params: ColorGradeParams,
+        lut: Lut3D?,
+        includeMaskOverlay: Boolean = false
+    ) {
         val curves = params.buildCurveRgbaBytes()
         val out = FloatArray(3)
-        for (i in pixels.indices) {
-            val argb = pixels[i]
-            val a = (argb ushr 24) and 0xFF
-            val r = ((argb ushr 16) and 0xFF) / 255f
-            val g = ((argb ushr 8) and 0xFF) / 255f
-            val b = (argb and 0xFF) / 255f
-            gradePixelKotlin(r, g, b, params, curves, lut, out)
-            val ir = (out[0] * 255f).roundToInt().coerceIn(0, 255)
-            val ig = (out[1] * 255f).roundToInt().coerceIn(0, 255)
-            val ib = (out[2] * 255f).roundToInt().coerceIn(0, 255)
-            pixels[i] = (a shl 24) or (ir shl 16) or (ig shl 8) or ib
+        val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
+        val hasMask = params.mask.type != MaskShapeType.NONE
+        for (y in 0 until height) {
+            val v = (y + 0.5f) / height.toFloat()
+            for (x in 0 until width) {
+                val i = y * width + x
+                val argb = pixels[i]
+                val a = (argb ushr 24) and 0xFF
+                val r = ((argb ushr 16) and 0xFF) / 255f
+                val g = ((argb ushr 8) and 0xFF) / 255f
+                val b = (argb and 0xFF) / 255f
+                gradePixelKotlin(r, g, b, params, curves, lut, out)
+                var fr = out[0]
+                var fg = out[1]
+                var fb = out[2]
+                if (hasMask) {
+                    val u = (x + 0.5f) / width.toFloat()
+                    val mw = computeMaskWeight(u, v, aspect, params.mask)
+                    fr = r * (1f - mw) + fr * mw
+                    fg = g * (1f - mw) + fg * mw
+                    fb = b * (1f - mw) + fb * mw
+                    if (includeMaskOverlay && params.mask.showOverlay) {
+                        val tintW = (1f - mw) * 0.35f
+                        fr = fr * (1f - tintW) + 0.88f * tintW
+                        fg = fg * (1f - tintW) + 0.16f * tintW
+                        fb = fb * (1f - tintW) + 0.22f * tintW
+                    }
+                }
+                val ir = (fr * 255f).roundToInt().coerceIn(0, 255)
+                val ig = (fg * 255f).roundToInt().coerceIn(0, 255)
+                val ib = (fb * 255f).roundToInt().coerceIn(0, 255)
+                pixels[i] = (a shl 24) or (ir shl 16) or (ig shl 8) or ib
+            }
         }
+    }
+
+    fun computeMaskWeight(u: Float, v: Float, aspect: Float, mask: MaskParams): Float {
+        if (mask.type == MaskShapeType.NONE) return 1f
+        val dx = (u - mask.centerX) * aspect
+        val dy = v - mask.centerY
+        val rad = Math.toRadians(mask.angleDeg.toDouble())
+        val ca = cos(rad).toFloat()
+        val sa = sin(rad).toFloat()
+        val rx = dx * ca + dy * sa
+        val ry = -dx * sa + dy * ca
+        val f = max(mask.feather, 0.005f)
+        val raw = when (mask.type) {
+            MaskShapeType.NONE -> 1f
+            MaskShapeType.CIRCLE -> {
+                val rX = max(mask.radiusX * aspect, 0.01f)
+                val rY = max(mask.radiusY, 0.01f)
+                val dist = hypot(rx / rX, ry / rY)
+                1f - smoothstep(max(0f, 1f - f), 1f + f, dist)
+            }
+            MaskShapeType.LINEAR -> smoothstep(-f, f, ry)
+            MaskShapeType.RECT -> {
+                val hW = max(mask.radiusX * aspect, 0.01f)
+                val hH = max(mask.radiusY, 0.01f)
+                val qx = abs(rx) - hW
+                val qy = abs(ry) - hH
+                val sdf = hypot(max(qx, 0f), max(qy, 0f)) + min(max(qx, qy), 0f)
+                1f - smoothstep(-f * 0.5f, f * 0.5f, sdf)
+            }
+        }
+        return if (mask.invert) 1f - raw else raw
     }
 
     fun bakeToLut3DKotlin(params: ColorGradeParams, baseLut: Lut3D?, outSize: Int): FloatArray {
@@ -200,6 +269,35 @@ object NativeColorBridge {
             sr = lift + sr * (1f - lift)
             sg = lift + sg * (1f - lift)
             sb = lift + sb * (1f - lift)
+        }
+
+        if (params.hasActiveWheels()) {
+            val gR = max(0.05f, 1f + (params.gainWheel.r + params.gainWheel.luma) * 0.65f)
+            val gG = max(0.05f, 1f + (params.gainWheel.g + params.gainWheel.luma) * 0.65f)
+            val gB = max(0.05f, 1f + (params.gainWheel.b + params.gainWheel.luma) * 0.65f)
+            sr = (sr * gR).coerceIn(0f, 1f)
+            sg = (sg * gG).coerceIn(0f, 1f)
+            sb = (sb * gB).coerceIn(0f, 1f)
+
+            val lR = (params.liftWheel.r + params.liftWheel.luma) * 0.28f
+            val lG = (params.liftWheel.g + params.liftWheel.luma) * 0.28f
+            val lB = (params.liftWheel.b + params.liftWheel.luma) * 0.28f
+            sr = (sr + lR * (1f - sr)).coerceIn(0f, 1f)
+            sg = (sg + lG * (1f - sg)).coerceIn(0f, 1f)
+            sb = (sb + lB * (1f - sb)).coerceIn(0f, 1f)
+
+            if (!params.gammaWheel.isIdentity()) {
+                val gmR = 1f / (1f + (params.gammaWheel.r + params.gammaWheel.luma) * 0.85f).coerceIn(0.2f, 4f)
+                val gmG = 1f / (1f + (params.gammaWheel.g + params.gammaWheel.luma) * 0.85f).coerceIn(0.2f, 4f)
+                val gmB = 1f / (1f + (params.gammaWheel.b + params.gammaWheel.luma) * 0.85f).coerceIn(0.2f, 4f)
+                sr = sr.toDouble().pow(gmR.toDouble()).toFloat().coerceIn(0f, 1f)
+                sg = sg.toDouble().pow(gmG.toDouble()).toFloat().coerceIn(0f, 1f)
+                sb = sb.toDouble().pow(gmB.toDouble()).toFloat().coerceIn(0f, 1f)
+            }
+
+            sr = (sr + (params.offsetWheel.r + params.offsetWheel.luma) * 0.25f).coerceIn(0f, 1f)
+            sg = (sg + (params.offsetWheel.g + params.offsetWheel.luma) * 0.25f).coerceIn(0f, 1f)
+            sb = (sb + (params.offsetWheel.b + params.offsetWheel.luma) * 0.25f).coerceIn(0f, 1f)
         }
 
         if (params.saturation != 0f || params.vibrance != 0f) {

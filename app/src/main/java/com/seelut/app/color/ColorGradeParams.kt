@@ -11,6 +11,41 @@ enum class CurveChannel(val label: String) {
     BLUE("Blue")
 }
 
+enum class ColorWheelRole(val label: String) {
+    LIFT("Lift"),
+    GAMMA("Gamma"),
+    GAIN("Gain"),
+    OFFSET("Offset")
+}
+
+data class ColorWheelValue(
+    val r: Float = 0f,
+    val g: Float = 0f,
+    val b: Float = 0f,
+    val luma: Float = 0f
+) {
+    fun isIdentity(): Boolean = r == 0f && g == 0f && b == 0f && luma == 0f
+}
+
+enum class MaskShapeType(val id: Int, val label: String) {
+    NONE(0, "Semua"),
+    CIRCLE(1, "Lingkaran"),
+    LINEAR(2, "Gradasi"),
+    RECT(3, "Kotak")
+}
+
+data class MaskParams(
+    val type: MaskShapeType = MaskShapeType.NONE,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    val radiusX: Float = 0.35f,
+    val radiusY: Float = 0.35f,
+    val angleDeg: Float = 0f,
+    val feather: Float = 0.25f,
+    val invert: Boolean = false,
+    val showOverlay: Boolean = true
+)
+
 enum class HslBandName(val label: String, val centerHueDeg: Float) {
     RED("Red", 0f),
     ORANGE("Orange", 30f),
@@ -41,15 +76,23 @@ data class ColorGradeParams(
     val saturation: Float = 0f,
     val vibrance: Float = 0f,
     val fade: Float = 0f,
+    val liftWheel: ColorWheelValue = ColorWheelValue(),
+    val gammaWheel: ColorWheelValue = ColorWheelValue(),
+    val gainWheel: ColorWheelValue = ColorWheelValue(),
+    val offsetWheel: ColorWheelValue = ColorWheelValue(),
     val masterCurve: List<CurvePoint> = defaultCurve(),
     val redCurve: List<CurvePoint> = defaultCurve(),
     val greenCurve: List<CurvePoint> = defaultCurve(),
     val blueCurve: List<CurvePoint> = defaultCurve(),
     val hslBands: List<HslBandAdjustment> = List(8) { HslBandAdjustment() },
+    val mask: MaskParams = MaskParams(),
     val lutId: String? = null,
     val lutName: String? = null,
     val lutIntensity: Float = 1f
 ) {
+    fun hasActiveWheels(): Boolean =
+        !liftWheel.isIdentity() || !gammaWheel.isIdentity() || !gainWheel.isIdentity() || !offsetWheel.isIdentity()
+
     fun isIdentity(): Boolean {
         return exposure == 0f &&
             brightness == 0f &&
@@ -63,12 +106,28 @@ data class ColorGradeParams(
             saturation == 0f &&
             vibrance == 0f &&
             fade == 0f &&
+            !hasActiveWheels() &&
             isIdentityCurve(masterCurve) &&
             isIdentityCurve(redCurve) &&
             isIdentityCurve(greenCurve) &&
             isIdentityCurve(blueCurve) &&
             hslBands.all { it.hueShift == 0f && it.satShift == 0f && it.lumShift == 0f } &&
+            mask.type == MaskShapeType.NONE &&
             (lutId == null || lutIntensity == 0f)
+    }
+
+    fun wheelFor(role: ColorWheelRole): ColorWheelValue = when (role) {
+        ColorWheelRole.LIFT -> liftWheel
+        ColorWheelRole.GAMMA -> gammaWheel
+        ColorWheelRole.GAIN -> gainWheel
+        ColorWheelRole.OFFSET -> offsetWheel
+    }
+
+    fun withWheel(role: ColorWheelRole, value: ColorWheelValue): ColorGradeParams = when (role) {
+        ColorWheelRole.LIFT -> copy(liftWheel = value)
+        ColorWheelRole.GAMMA -> copy(gammaWheel = value)
+        ColorWheelRole.GAIN -> copy(gainWheel = value)
+        ColorWheelRole.OFFSET -> copy(offsetWheel = value)
     }
 
     fun toBasicFloatArray(): FloatArray = floatArrayOf(
@@ -85,6 +144,13 @@ data class ColorGradeParams(
         vibrance,
         fade,
         lutIntensity
+    )
+
+    fun toWheelsFloatArray(): FloatArray = floatArrayOf(
+        liftWheel.r, liftWheel.g, liftWheel.b, liftWheel.luma,
+        gammaWheel.r, gammaWheel.g, gammaWheel.b, gammaWheel.luma,
+        gainWheel.r, gainWheel.g, gainWheel.b, gainWheel.luma,
+        offsetWheel.r, offsetWheel.g, offsetWheel.b, offsetWheel.luma
     )
 
     fun toHslFloatArray(): FloatArray {
@@ -138,10 +204,6 @@ data class ColorGradeParams(
             return points.all { abs(it.x - it.y) < 1e-4f }
         }
 
-        /**
-         * Fritsch-Carlson monotone cubic Hermite interpolation sampled to 256 8-bit entries.
-         * Guarantees exact identity when points lie on y == x and prevents spline overshoot.
-         */
         fun evaluateMonotoneCurve256(rawPoints: List<CurvePoint>): ByteArray {
             val out = ByteArray(256)
             if (rawPoints.isEmpty()) {

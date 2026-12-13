@@ -19,7 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
 /**
- * Single OpenGL ES 3.0/3.1 shader renderer used identically for both interactive preview and full-res export.
+ * Single OpenGL ES 3.0/3.1 shader renderer used identically for interactive preview and full-res export.
  */
 class GlesColorRenderer(private val context: Context) {
 
@@ -69,18 +69,32 @@ class GlesColorRenderer(private val context: Context) {
     private var uSaturation = -1
     private var uVibrance = -1
     private var uFade = -1
+    private var uWheelLift = -1
+    private var uWheelGamma = -1
+    private var uWheelGain = -1
+    private var uWheelOffset = -1
+    private var uHasWheels = -1
     private var uHasLut = -1
     private var uLutSize = -1
     private var uLutIntensity = -1
     private var uSplitBeforeX = -1
     private var uHslShifts = -1
     private var uHasHsl = -1
+    private var uMaskType = -1
+    private var uMaskCenter = -1
+    private var uMaskRadius = -1
+    private var uMaskAngleRad = -1
+    private var uMaskFeather = -1
+    private var uMaskInvert = -1
+    private var uMaskAspect = -1
+    private var uMaskOverlay = -1
 
     fun renderSync(
         source: Bitmap,
         params: ColorGradeParams,
         lut: Lut3D?,
-        splitBeforeX: Float = -1f
+        splitBeforeX: Float = -1f,
+        includeMaskOverlay: Boolean = false
     ): Bitmap {
         val rgbaSource = if (source.config == Bitmap.Config.ARGB_8888) {
             source
@@ -90,10 +104,12 @@ class GlesColorRenderer(private val context: Context) {
         if (glExecutor.isShutdown) return rgbaSource
         return try {
             glExecutor.submit(Callable {
-                renderOnGlThread(rgbaSource, params, lut, splitBeforeX)
+                renderOnGlThread(rgbaSource, params, lut, splitBeforeX, includeMaskOverlay)
             }).get()
         } catch (_: RejectedExecutionException) {
             rgbaSource
+        } catch (_: Throwable) {
+            fallbackCpuRender(rgbaSource, params, lut, splitBeforeX, includeMaskOverlay)
         }
     }
 
@@ -101,84 +117,116 @@ class GlesColorRenderer(private val context: Context) {
         source: Bitmap,
         params: ColorGradeParams,
         lut: Lut3D?,
-        splitBeforeX: Float
+        splitBeforeX: Float,
+        includeMaskOverlay: Boolean
     ): Bitmap {
         ensureGlInitialized()
         if (glFailed) {
-            val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-            NativeColorBridge.gradeBitmap(source, out, params, lut)
-            if (splitBeforeX in 0f..1f) {
-                applySplitBeforeCpu(source, out, splitBeforeX)
+            return fallbackCpuRender(source, params, lut, splitBeforeX, includeMaskOverlay)
+        }
+
+        return try {
+            val w = source.width
+            val h = source.height
+            ensureSourceTexture(source)
+            ensureFboSize(w, h)
+            ensureCurveTexture(params.buildCurveRgbaBytes())
+            ensureLutTexture(lut)
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+            GLES30.glViewport(0, 0, w, h)
+            GLES30.glUseProgram(program)
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
+            GLES30.glUniform1i(uSourceTex, 0)
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTex)
+            GLES30.glUniform1i(uCurveTex, 1)
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
+            GLES30.glUniform1i(uLutTex, 2)
+
+            GLES30.glUniform1f(uExposure, params.exposure)
+            GLES30.glUniform1f(uBrightness, params.brightness)
+            GLES30.glUniform1f(uContrast, params.contrast)
+            GLES30.glUniform1f(uHighlights, params.highlights)
+            GLES30.glUniform1f(uShadows, params.shadows)
+            GLES30.glUniform1f(uWhites, params.whites)
+            GLES30.glUniform1f(uBlacks, params.blacks)
+            GLES30.glUniform1f(uTemperature, params.temperature)
+            GLES30.glUniform1f(uTint, params.tint)
+            GLES30.glUniform1f(uSaturation, params.saturation)
+            GLES30.glUniform1f(uVibrance, params.vibrance)
+            GLES30.glUniform1f(uFade, params.fade)
+
+            val hasWheels = params.hasActiveWheels()
+            GLES30.glUniform1i(uHasWheels, if (hasWheels) 1 else 0)
+            GLES30.glUniform4f(uWheelLift, params.liftWheel.r, params.liftWheel.g, params.liftWheel.b, params.liftWheel.luma)
+            GLES30.glUniform4f(uWheelGamma, params.gammaWheel.r, params.gammaWheel.g, params.gammaWheel.b, params.gammaWheel.luma)
+            GLES30.glUniform4f(uWheelGain, params.gainWheel.r, params.gainWheel.g, params.gainWheel.b, params.gainWheel.luma)
+            GLES30.glUniform4f(uWheelOffset, params.offsetWheel.r, params.offsetWheel.g, params.offsetWheel.b, params.offsetWheel.luma)
+
+            val hasLut = lut != null && lut.size >= 2 && params.lutIntensity > 0f
+            GLES30.glUniform1i(uHasLut, if (hasLut) 1 else 0)
+            GLES30.glUniform1i(uLutSize, lut?.size ?: 0)
+            GLES30.glUniform1f(uLutIntensity, params.lutIntensity)
+            GLES30.glUniform1f(uSplitBeforeX, splitBeforeX)
+
+            val hasHsl = params.hasActiveHsl()
+            GLES30.glUniform1i(uHasHsl, if (hasHsl) 1 else 0)
+            if (hasHsl) {
+                GLES30.glUniform3fv(uHslShifts, 8, params.toHslFloatArray(), 0)
             }
-            return out
+
+            GLES30.glUniform1i(uMaskType, params.mask.type.id)
+            GLES30.glUniform2f(uMaskCenter, params.mask.centerX, params.mask.centerY)
+            GLES30.glUniform2f(uMaskRadius, params.mask.radiusX, params.mask.radiusY)
+            GLES30.glUniform1f(uMaskAngleRad, Math.toRadians(params.mask.angleDeg.toDouble()).toFloat())
+            GLES30.glUniform1f(uMaskFeather, params.mask.feather)
+            GLES30.glUniform1i(uMaskInvert, if (params.mask.invert) 1 else 0)
+            GLES30.glUniform1f(uMaskAspect, w.toFloat() / h.coerceAtLeast(1).toFloat())
+            GLES30.glUniform1i(uMaskOverlay, if (includeMaskOverlay && params.mask.showOverlay) 1 else 0)
+
+            GLES30.glBindVertexArray(vao)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            GLES30.glBindVertexArray(0)
+
+            val neededBytes = w * h * 4
+            var buf = readbackBuffer
+            if (buf == null || buf.capacity() < neededBytes) {
+                buf = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.nativeOrder())
+                readbackBuffer = buf
+            }
+            buf.rewind()
+            GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+
+            buf.rewind()
+            val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            result.copyPixelsFromBuffer(buf)
+            result
+        } catch (_: Throwable) {
+            glFailed = true
+            fallbackCpuRender(source, params, lut, splitBeforeX, includeMaskOverlay)
         }
+    }
 
-        val w = source.width
-        val h = source.height
-        ensureSourceTexture(source)
-        ensureFboSize(w, h)
-        ensureCurveTexture(params.buildCurveRgbaBytes())
-        ensureLutTexture(lut)
-
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
-        GLES30.glViewport(0, 0, w, h)
-        GLES30.glUseProgram(program)
-
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
-        GLES30.glUniform1i(uSourceTex, 0)
-
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTex)
-        GLES30.glUniform1i(uCurveTex, 1)
-
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
-        GLES30.glUniform1i(uLutTex, 2)
-
-        GLES30.glUniform1f(uExposure, params.exposure)
-        GLES30.glUniform1f(uBrightness, params.brightness)
-        GLES30.glUniform1f(uContrast, params.contrast)
-        GLES30.glUniform1f(uHighlights, params.highlights)
-        GLES30.glUniform1f(uShadows, params.shadows)
-        GLES30.glUniform1f(uWhites, params.whites)
-        GLES30.glUniform1f(uBlacks, params.blacks)
-        GLES30.glUniform1f(uTemperature, params.temperature)
-        GLES30.glUniform1f(uTint, params.tint)
-        GLES30.glUniform1f(uSaturation, params.saturation)
-        GLES30.glUniform1f(uVibrance, params.vibrance)
-        GLES30.glUniform1f(uFade, params.fade)
-
-        val hasLut = lut != null && lut.size >= 2 && params.lutIntensity > 0f
-        GLES30.glUniform1i(uHasLut, if (hasLut) 1 else 0)
-        GLES30.glUniform1i(uLutSize, lut?.size ?: 0)
-        GLES30.glUniform1f(uLutIntensity, params.lutIntensity)
-        GLES30.glUniform1f(uSplitBeforeX, splitBeforeX)
-
-        val hasHsl = params.hasActiveHsl()
-        GLES30.glUniform1i(uHasHsl, if (hasHsl) 1 else 0)
-        if (hasHsl) {
-            GLES30.glUniform3fv(uHslShifts, 8, params.toHslFloatArray(), 0)
+    private fun fallbackCpuRender(
+        source: Bitmap,
+        params: ColorGradeParams,
+        lut: Lut3D?,
+        splitBeforeX: Float,
+        includeMaskOverlay: Boolean
+    ): Bitmap {
+        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        NativeColorBridge.gradeBitmap(source, out, params, lut, includeMaskOverlay)
+        if (splitBeforeX in 0f..1f) {
+            applySplitBeforeCpu(source, out, splitBeforeX)
         }
-
-        GLES30.glBindVertexArray(vao)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-        GLES30.glBindVertexArray(0)
-
-        val neededBytes = w * h * 4
-        var buf = readbackBuffer
-        if (buf == null || buf.capacity() < neededBytes) {
-            buf = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.nativeOrder())
-            readbackBuffer = buf
-        }
-        buf.rewind()
-        GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-
-        buf.rewind()
-        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        result.copyPixelsFromBuffer(buf)
-        return result
+        return out
     }
 
     private fun applySplitBeforeCpu(orig: Bitmap, graded: Bitmap, splitX: Float) {
@@ -202,7 +250,7 @@ class GlesColorRenderer(private val context: Context) {
             }
 
             val configAttribs = intArrayOf(
-                EGL14.EGL_RENDERABLE_TYPE, 0x0040, // EGL_OPENGL_ES3_BIT_KHR
+                EGL14.EGL_RENDERABLE_TYPE, 0x0040,
                 EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
                 EGL14.EGL_RED_SIZE, 8,
                 EGL14.EGL_GREEN_SIZE, 8,
@@ -271,17 +319,29 @@ class GlesColorRenderer(private val context: Context) {
         uSaturation = GLES30.glGetUniformLocation(program, "uSaturation")
         uVibrance = GLES30.glGetUniformLocation(program, "uVibrance")
         uFade = GLES30.glGetUniformLocation(program, "uFade")
+        uWheelLift = GLES30.glGetUniformLocation(program, "uWheelLift")
+        uWheelGamma = GLES30.glGetUniformLocation(program, "uWheelGamma")
+        uWheelGain = GLES30.glGetUniformLocation(program, "uWheelGain")
+        uWheelOffset = GLES30.glGetUniformLocation(program, "uWheelOffset")
+        uHasWheels = GLES30.glGetUniformLocation(program, "uHasWheels")
         uHasLut = GLES30.glGetUniformLocation(program, "uHasLut")
         uLutSize = GLES30.glGetUniformLocation(program, "uLutSize")
         uLutIntensity = GLES30.glGetUniformLocation(program, "uLutIntensity")
         uSplitBeforeX = GLES30.glGetUniformLocation(program, "uSplitBeforeX")
         uHslShifts = GLES30.glGetUniformLocation(program, "uHslShifts")
         uHasHsl = GLES30.glGetUniformLocation(program, "uHasHsl")
+        uMaskType = GLES30.glGetUniformLocation(program, "uMaskType")
+        uMaskCenter = GLES30.glGetUniformLocation(program, "uMaskCenter")
+        uMaskRadius = GLES30.glGetUniformLocation(program, "uMaskRadius")
+        uMaskAngleRad = GLES30.glGetUniformLocation(program, "uMaskAngleRad")
+        uMaskFeather = GLES30.glGetUniformLocation(program, "uMaskFeather")
+        uMaskInvert = GLES30.glGetUniformLocation(program, "uMaskInvert")
+        uMaskAspect = GLES30.glGetUniformLocation(program, "uMaskAspect")
+        uMaskOverlay = GLES30.glGetUniformLocation(program, "uMaskOverlay")
     }
 
     private fun createQuadBuffers() {
         val quad = floatArrayOf(
-            // x, y, u, v (FBO y=-1 maps to tex v=0 top so glReadPixels matches Android Bitmap top-down)
             -1f, -1f, 0f, 0f,
              1f, -1f, 1f, 0f,
             -1f,  1f, 0f, 1f,
@@ -336,7 +396,6 @@ class GlesColorRenderer(private val context: Context) {
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
-        // Dummy 2x2x2 texture so sampler3D is always complete even when unused
         val dummyHalf = ShortArray(2 * 2 * 2 * 4)
         val oneHalf = floatToHalfBits(1f)
         dummyHalf.fill(oneHalf)

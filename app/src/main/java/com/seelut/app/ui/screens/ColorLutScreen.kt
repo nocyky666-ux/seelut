@@ -35,7 +35,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.seelut.app.R
 import com.seelut.app.color.ColorGradeParams
 import com.seelut.app.color.Lut3D
@@ -57,6 +57,7 @@ fun ColorLutScreen(
     selectedLut: Lut3D?,
     onSelectLut: (Lut3D?) -> Unit,
     onLutIntensityChange: (Float) -> Unit,
+    onMaskCenterChange: (Float, Float) -> Unit,
     onImportLutClick: () -> Unit,
     onExportCubeLut: (Int) -> Unit,
     showHistogram: Boolean,
@@ -67,7 +68,6 @@ fun ColorLutScreen(
     onSplitPositionChange: (Float) -> Unit,
     onPickPhoto: () -> Unit,
     onToggleColorAccurate: () -> Unit,
-    backdrop: Backdrop,
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean,
     reduceMotion: Boolean,
@@ -75,6 +75,7 @@ fun ColorLutScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSeeLutColors.current
+    val panelBackdrop = rememberCanvasBackdrop { drawRect(palette.elevatedSurface) }
     var showMakeLutDialog by remember { mutableStateOf(false) }
     var selectedCubeSize by remember { mutableIntStateOf(33) }
 
@@ -90,24 +91,26 @@ fun ColorLutScreen(
             splitEnabled = splitEnabled,
             splitPosition = splitPosition,
             onSplitPositionChange = onSplitPositionChange,
-            backdrop = backdrop,
             glassConfig = glassConfig,
             colorAccurateMode = colorAccurateMode,
             reduceMotion = reduceMotion,
-            onPickPhoto = onPickPhoto,
+            onPickMedia = onPickPhoto,
             onToggleSplit = onToggleSplit,
             onToggleHistogram = onToggleHistogram,
             onToggleColorAccurate = onToggleColorAccurate,
             onExportClick = { showMakeLutDialog = true },
+            pickButtonLabel = "Foto",
+            mask = grade.mask,
+            onMaskCenterChange = onMaskCenterChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.47f)
+                .weight(0.46f)
         )
 
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(0.53f)
+                .weight(0.54f)
                 .background(palette.elevatedSurface)
                 .border(0.5.dp, palette.hairline, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
@@ -132,7 +135,7 @@ fun ColorLutScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LiquidGlassButton(
                             label = "Import",
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             onClick = onImportLutClick,
                             iconRes = R.drawable.ic_add,
@@ -141,7 +144,7 @@ fun ColorLutScreen(
                         )
                         LiquidGlassButton(
                             label = "Make LUT",
-                            backdrop = backdrop,
+                            backdrop = panelBackdrop,
                             config = glassConfig,
                             onClick = { showMakeLutDialog = true },
                             isPrimaryAccent = true,
@@ -198,7 +201,7 @@ fun ColorLutScreen(
                             ) {
                                 LiquidGlassButton(
                                     label = "Batal",
-                                    backdrop = backdrop,
+                                    backdrop = panelBackdrop,
                                     config = glassConfig,
                                     onClick = { showMakeLutDialog = false },
                                     colorAccurateMode = colorAccurateMode,
@@ -207,7 +210,7 @@ fun ColorLutScreen(
                                 )
                                 LiquidGlassButton(
                                     label = "Simpan .cube",
-                                    backdrop = backdrop,
+                                    backdrop = panelBackdrop,
                                     config = glassConfig,
                                     onClick = {
                                         showMakeLutDialog = false
@@ -231,7 +234,7 @@ fun ColorLutScreen(
                     defaultValue = 1f,
                     valueRange = 0f..1f,
                     onValueChange = onLutIntensityChange,
-                    backdrop = backdrop,
+                    backdrop = panelBackdrop,
                     config = glassConfig,
                     valueFormatter = { "${(it * 100).roundToInt()}%" },
                     colorAccurateMode = colorAccurateMode
@@ -270,7 +273,7 @@ fun ColorLutScreen(
 }
 
 @Composable
-private fun LutCard(
+fun LutCard(
     title: String,
     category: String,
     sizeLabel: String,

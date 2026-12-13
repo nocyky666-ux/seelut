@@ -1,10 +1,6 @@
 package com.seelut.app
 
 import android.content.Context
-import com.seelut.app.ui.screens.ColorLutScreen
-import com.seelut.app.ui.screens.GlassSettingsScreen
-import com.seelut.app.ui.screens.HomeScreen
-import com.seelut.app.ui.screens.PhotoEditorScreen
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -29,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,12 +36,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.seelut.app.R
 import com.seelut.app.color.BuiltInLuts
 import com.seelut.app.color.ColorGradeParams
 import com.seelut.app.color.GlesColorRenderer
 import com.seelut.app.color.Lut3D
 import com.seelut.app.color.LutParser
+import com.seelut.app.color.MaskShapeType
 import com.seelut.app.color.NativeColorBridge
 import com.seelut.app.project.HistogramData
 import com.seelut.app.project.MediaExporter
@@ -53,8 +50,16 @@ import com.seelut.app.project.SavedProject
 import com.seelut.app.ui.glass.GlassConfig
 import com.seelut.app.ui.glass.LiquidGlassTabBar
 import com.seelut.app.ui.glass.LiquidTabItem
+import com.seelut.app.ui.screens.ColorLutScreen
+import com.seelut.app.ui.screens.GlassSettingsScreen
+import com.seelut.app.ui.screens.HomeScreen
+import com.seelut.app.ui.screens.PhotoEditorScreen
+import com.seelut.app.ui.screens.VideoEditorScreen
 import com.seelut.app.ui.theme.SeeLutTheme
+import com.seelut.app.video.VideoEngine
+import com.seelut.app.video.VideoMetadata
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -95,6 +100,7 @@ private fun SeeLutRootApp() {
     var glassConfig by remember { mutableStateOf(repo.loadGlassConfig()) }
     var colorAccurateMode by remember { mutableStateOf(false) }
 
+    // Shared photo + color grade state
     var activePhotoUri by remember { mutableStateOf<Uri?>(null) }
     var activeProjectId by remember { mutableStateOf("sample_default") }
     var activeProjectName by remember { mutableStateOf("Sampel Pemandangan") }
@@ -111,28 +117,102 @@ private fun SeeLutRootApp() {
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var pendingBakedCube by remember { mutableStateOf<Lut3D?>(null) }
 
+    // Video Studio state
+    var activeVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var videoMeta by remember { mutableStateOf(VideoMetadata(2000L, 640, 480, 0, 30)) }
+    var videoPositionMs by remember { mutableLongStateOf(0L) }
+    var isVideoPlaying by remember { mutableStateOf(false) }
+    var videoSourceFrame by remember { mutableStateOf<Bitmap?>(null) }
+    var renderedVideoFrame by remember { mutableStateOf<Bitmap?>(null) }
+    var videoHistogram by remember { mutableStateOf<HistogramData?>(null) }
+    var videoExportProgress by remember { mutableStateOf<Float?>(null) }
+    var videoStatusMessage by remember { mutableStateOf<String?>(null) }
+
     val selectedLut = remember(grade.lutId, availableLuts) {
         availableLuts.firstOrNull { it.id == grade.lutId }
     }
 
-    // Load scaled preview bitmap when activePhotoUri changes
     LaunchedEffect(activePhotoUri) {
         sourcePreviewBitmap = withContext(Dispatchers.IO) {
             MediaExporter.loadOrientedBitmap(context, activePhotoUri, R.drawable.sample_scene, maxDim = 1280)
         }
     }
 
-    // Real-time GLES render whenever source, grade params, LUT, or before/after split changes
     LaunchedEffect(sourcePreviewBitmap, grade, selectedLut, splitEnabled, splitPosition, showHistogram) {
         val src = sourcePreviewBitmap ?: return@LaunchedEffect
         val split = if (splitEnabled) splitPosition else -1f
+        val showOverlay = grade.mask.type != MaskShapeType.NONE && grade.mask.showOverlay && !splitEnabled
         val (outBmp, hist) = withContext(Dispatchers.Default) {
-            val rendered = renderer.renderSync(src, grade, selectedLut, split)
+            val rendered = renderer.renderSync(src, grade, selectedLut, split, showOverlay)
             val computedHist = if (showHistogram) MediaExporter.computeHistogram(rendered) else null
             rendered to computedHist
         }
         renderedPreviewBitmap = outBmp
         histogram = hist
+    }
+
+    // Video metadata loading
+    LaunchedEffect(activeVideoUri) {
+        videoMeta = withContext(Dispatchers.IO) {
+            VideoEngine.readMetadata(context, activeVideoUri)
+        }
+        videoPositionMs = 0L
+    }
+
+    // Video playback loop: sequentially decode + advance so frames never cancel each other mid-extract
+    LaunchedEffect(selectedTab, isVideoPlaying, activeVideoUri, videoMeta.durationMs) {
+        if (selectedTab != 2) {
+            if (isVideoPlaying) isVideoPlaying = false
+            return@LaunchedEffect
+        }
+        if (isVideoPlaying) {
+            while (isVideoPlaying) {
+                val frame = withContext(Dispatchers.IO) {
+                    VideoEngine.extractFrame(
+                        context = context,
+                        uri = activeVideoUri,
+                        positionMs = videoPositionMs,
+                        exact = false,
+                        maxDim = 720
+                    )
+                }
+                if (frame != null) videoSourceFrame = frame
+                delay(33L)
+                val next = videoPositionMs + 50L
+                videoPositionMs = if (next >= videoMeta.durationMs) 0L else next
+            }
+        }
+    }
+
+    // Extract exact frame when paused/scrubbed on Video tab
+    LaunchedEffect(selectedTab, activeVideoUri, videoPositionMs, isVideoPlaying) {
+        if (selectedTab != 2 || isVideoPlaying) return@LaunchedEffect
+        val frame = withContext(Dispatchers.IO) {
+            VideoEngine.extractFrame(
+                context = context,
+                uri = activeVideoUri,
+                positionMs = videoPositionMs,
+                exact = true,
+                maxDim = 960
+            )
+        }
+        if (frame != null) {
+            videoSourceFrame = frame
+        }
+    }
+
+    // Grade extracted video frame with shared shader (Color Wheels + Masking + LUT)
+    LaunchedEffect(videoSourceFrame, grade, selectedLut, splitEnabled, splitPosition, showHistogram) {
+        val src = videoSourceFrame ?: return@LaunchedEffect
+        val split = if (splitEnabled) splitPosition else -1f
+        val showOverlay = grade.mask.type != MaskShapeType.NONE && grade.mask.showOverlay && !splitEnabled
+        val (outBmp, hist) = withContext(Dispatchers.Default) {
+            val rendered = renderer.renderSync(src, grade, selectedLut, split, showOverlay)
+            val computedHist = if (showHistogram) MediaExporter.computeHistogram(rendered) else null
+            rendered to computedHist
+        }
+        renderedVideoFrame = outBmp
+        videoHistogram = hist
     }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -144,6 +224,17 @@ private fun SeeLutRootApp() {
             activeProjectName = queryDisplayName(context, uri) ?: "Foto Galeri"
             grade = ColorGradeParams()
             selectedTab = 1
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            activeVideoUri = uri
+            videoPositionMs = 0L
+            isVideoPlaying = false
+            selectedTab = 2
         }
     }
 
@@ -203,12 +294,14 @@ private fun SeeLutRootApp() {
     }
 
     val effectiveGlass = glassConfig.effectiveForEnvironment(reduceMotion, powerSave)
-    val rootBackdrop = rememberLayerBackdrop()
+    // tabBarBackdrop ONLY wraps the screen Box; LiquidGlassTabBar sits outside as sibling (never nested!)
+    val tabBarBackdrop = rememberLayerBackdrop()
 
     val tabs = remember {
         listOf(
             LiquidTabItem("home", "Home", R.drawable.ic_home),
             LiquidTabItem("photo", "Photo", R.drawable.ic_photo),
+            LiquidTabItem("video", "Video", R.drawable.ic_video),
             LiquidTabItem("color", "Color", R.drawable.ic_color),
             LiquidTabItem("glass", "Glass", R.drawable.ic_glass)
         )
@@ -219,11 +312,10 @@ private fun SeeLutRootApp() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .layerBackdrop(rootBackdrop)
+                    .layerBackdrop(tabBarBackdrop)
             ) {
                 when (selectedTab) {
                     0 -> HomeScreen(
-                        backdrop = rootBackdrop,
                         glassConfig = effectiveGlass,
                         colorAccurateMode = colorAccurateMode,
                         reduceMotion = reduceMotion,
@@ -231,13 +323,22 @@ private fun SeeLutRootApp() {
                         onPickPhoto = {
                             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
+                        onPickVideo = {
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        },
                         onOpenSamplePhoto = {
                             activePhotoUri = null
                             activeProjectId = "sample_default"
                             activeProjectName = "Sampel Pemandangan"
                             selectedTab = 1
                         },
-                        onOpenGlassSettings = { selectedTab = 3 },
+                        onOpenSampleVideo = {
+                            activeVideoUri = null
+                            videoPositionMs = 0L
+                            isVideoPlaying = false
+                            selectedTab = 2
+                        },
+                        onOpenGlassSettings = { selectedTab = 4 },
                         onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
                         onOpenProject = { proj ->
                             activeProjectId = proj.id
@@ -284,7 +385,7 @@ private fun SeeLutRootApp() {
                                         R.drawable.sample_scene,
                                         maxDim = 0
                                     )
-                                    val gradedFull = renderer.renderSync(fullSrc, grade, selectedLut, -1f)
+                                    val gradedFull = renderer.renderSync(fullSrc, grade, selectedLut, -1f, false)
                                     MediaExporter.saveImageToGallery(context, gradedFull, format, "SeeLUT")
                                 }
                                 statusMessage = res.fold(
@@ -303,14 +404,81 @@ private fun SeeLutRootApp() {
                             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
-                        backdrop = rootBackdrop,
                         glassConfig = effectiveGlass,
                         colorAccurateMode = colorAccurateMode,
                         reduceMotion = reduceMotion,
                         exportMessage = statusMessage
                     )
 
-                    2 -> ColorLutScreen(
+                    2 -> VideoEditorScreen(
+                        previewBitmap = renderedVideoFrame ?: videoSourceFrame ?: sourcePreviewBitmap,
+                        histogram = videoHistogram,
+                        videoDurationMs = videoMeta.durationMs,
+                        positionMs = videoPositionMs,
+                        isPlaying = isVideoPlaying,
+                        onTogglePlay = { isVideoPlaying = !isVideoPlaying },
+                        onSeekMs = { pos ->
+                            isVideoPlaying = false
+                            videoPositionMs = pos.coerceIn(0L, videoMeta.durationMs)
+                        },
+                        onPickVideo = {
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        },
+                        onUseSampleVideo = {
+                            activeVideoUri = null
+                            videoPositionMs = 0L
+                            isVideoPlaying = false
+                            videoStatusMessage = "Menggunakan klip sampel"
+                        },
+                        grade = grade,
+                        onGradeChange = { grade = it },
+                        luts = availableLuts,
+                        selectedLut = selectedLut,
+                        onSelectLut = { lut ->
+                            grade = grade.copy(lutId = lut?.id, lutName = lut?.title)
+                        },
+                        onResetAll = {
+                            grade = ColorGradeParams()
+                            videoStatusMessage = "Parameter video direset"
+                        },
+                        onExportVideo = {
+                            if (videoExportProgress != null) return@VideoEditorScreen
+                            isVideoPlaying = false
+                            scope.launch {
+                                videoExportProgress = 0f
+                                videoStatusMessage = null
+                                val res = withContext(Dispatchers.Default) {
+                                    VideoEngine.exportGradedMp4(
+                                        context = context,
+                                        uri = activeVideoUri,
+                                        renderer = renderer,
+                                        params = grade,
+                                        lut = selectedLut,
+                                        onProgress = { p -> videoExportProgress = p }
+                                    )
+                                }
+                                videoExportProgress = null
+                                videoStatusMessage = res.fold(
+                                    onSuccess = { "Video tersimpan: $it" },
+                                    onFailure = { "Export video gagal: ${it.message}" }
+                                )
+                            }
+                        },
+                        exportProgress = videoExportProgress,
+                        statusMessage = videoStatusMessage,
+                        showHistogram = showHistogram,
+                        onToggleHistogram = { showHistogram = !showHistogram },
+                        splitEnabled = splitEnabled,
+                        splitPosition = splitPosition,
+                        onToggleSplit = { splitEnabled = !splitEnabled },
+                        onSplitPositionChange = { splitPosition = it },
+                        onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
+                        glassConfig = effectiveGlass,
+                        colorAccurateMode = colorAccurateMode,
+                        reduceMotion = reduceMotion
+                    )
+
+                    3 -> ColorLutScreen(
                         previewBitmap = renderedPreviewBitmap ?: sourcePreviewBitmap,
                         histogram = histogram,
                         grade = grade,
@@ -320,6 +488,9 @@ private fun SeeLutRootApp() {
                             grade = grade.copy(lutId = lut?.id, lutName = lut?.title)
                         },
                         onLutIntensityChange = { grade = grade.copy(lutIntensity = it) },
+                        onMaskCenterChange = { cx, cy ->
+                            grade = grade.copy(mask = grade.mask.copy(centerX = cx, centerY = cy))
+                        },
                         onImportLutClick = { lutImporter.launch(arrayOf("*/*")) },
                         onExportCubeLut = { cubeSize ->
                             scope.launch {
@@ -346,15 +517,13 @@ private fun SeeLutRootApp() {
                             photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
-                        backdrop = rootBackdrop,
                         glassConfig = effectiveGlass,
                         colorAccurateMode = colorAccurateMode,
                         reduceMotion = reduceMotion,
                         statusMessage = statusMessage
                     )
 
-                    3 -> GlassSettingsScreen(
-                        backdrop = rootBackdrop,
+                    4 -> GlassSettingsScreen(
                         glassConfig = glassConfig,
                         colorAccurateMode = colorAccurateMode,
                         reduceMotion = reduceMotion,
@@ -370,12 +539,12 @@ private fun SeeLutRootApp() {
                 }
             }
 
-            // Floating Liquid Glass capsule tab bar matching Reference Image 3
+            // Floating Liquid Glass capsule tab bar as sibling outside tabBarBackdrop
             LiquidGlassTabBar(
                 tabs = tabs,
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
-                backdrop = rootBackdrop,
+                backdrop = tabBarBackdrop,
                 config = effectiveGlass,
                 colorAccurateMode = colorAccurateMode,
                 reduceMotion = reduceMotion,
