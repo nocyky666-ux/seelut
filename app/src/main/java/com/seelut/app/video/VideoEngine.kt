@@ -66,12 +66,7 @@ object VideoEngine {
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             }
             val timeUs = (positionMs.coerceAtLeast(0L)) * 1000L
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                retriever.getScaledFrameAtTime(timeUs, option, maxDim, maxDim)
-            } else {
-                val bmp = retriever.getFrameAtTime(timeUs, option) ?: return null
-                downscale(bmp, maxDim)
-            }
+            retriever.getScaledFrameAtTime(timeUs, option, maxDim, maxDim)
         } catch (_: Throwable) {
             null
         } finally {
@@ -139,11 +134,7 @@ object VideoEngine {
 
             for (frameIdx in 0 until totalFrames) {
                 val timeUs = frameIdx * frameStepUs
-                val rawFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, encW, encH)
-                } else {
-                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                }
+                val rawFrame = retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, encW, encH)
                 if (rawFrame != null) {
                     val sized = Bitmap.createScaledBitmap(rawFrame, encW, encH, true)
                     val graded = renderer.renderSync(
@@ -230,8 +221,8 @@ object VideoEngine {
                     audioInfo.offset = 0
                     audioInfo.size = sampleSize
                     audioInfo.presentationTimeUs = audioExtractor.sampleTime
-                    @Suppress("DEPRECATION")
-                    audioInfo.flags = audioExtractor.sampleFlags
+                    val isSync = (audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                    audioInfo.flags = if (isSync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                     muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
                     audioExtractor.advance()
                 }
@@ -305,14 +296,5 @@ object VideoEngine {
             if (mime.startsWith(prefix)) return i
         }
         return -1
-    }
-
-    private fun downscale(bmp: Bitmap, maxDim: Int): Bitmap {
-        val longest = max(bmp.width, bmp.height)
-        if (longest <= maxDim) return bmp
-        val s = maxDim.toFloat() / longest
-        val nw = (bmp.width * s).roundToInt().coerceAtLeast(1)
-        val nh = (bmp.height * s).roundToInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(bmp, nw, nh, true)
     }
 }
