@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -246,7 +247,8 @@ fun HomeScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 )
-                                val dateStr = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+                                val platformLocale = LocalLocale.current.platformLocale
+                                val dateStr = SimpleDateFormat("dd MMM HH:mm", platformLocale)
                                     .format(Date(project.updatedAtMillis))
                                 val lutText = project.grade.lutName?.let { " · LUT: $it" } ?: ""
                                 BasicText(

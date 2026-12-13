@@ -1,6 +1,7 @@
 package com.seelut.app.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
@@ -50,10 +53,10 @@ import com.seelut.app.ui.theme.SeeLutType
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class PhotoToolSection(val label: String) {
-    BASIC("Dasar"),
-    CURVES("Kurva"),
-    HSL("HSL")
+private enum class PhotoToolSection(val label: String, val iconRes: Int) {
+    BASIC("Dasar", R.drawable.ic_sliders),
+    CURVES("Kurva", R.drawable.ic_curve),
+    HSL("HSL", R.drawable.ic_hsl)
 }
 
 @Composable
@@ -136,18 +139,25 @@ fun PhotoEditorScreen(
                 ) {
                     PhotoToolSection.entries.forEach { section ->
                         val selected = section == activeSection
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .height(40.dp)
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (selected) palette.accent else Color.Transparent)
                                 .clickable { activeSection = section }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
+                            Image(
+                                painter = painterResource(section.iconRes),
+                                contentDescription = null,
+                                colorFilter = ColorFilter.tint(Color.White),
+                                modifier = Modifier.size(14.dp)
+                            )
                             BasicText(
                                 text = section.label,
-                                style = SeeLutType.Callout.copy(
+                                style = SeeLutType.Caption.copy(
                                     color = Color.White,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                                 )
