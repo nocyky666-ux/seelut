@@ -84,6 +84,7 @@ object VideoEngine {
         renderer: GlesColorRenderer,
         params: ColorGradeParams,
         lut: Lut3D?,
+        lut2: Lut3D? = null,
         onProgress: (Float) -> Unit
     ): Result<String> = runCatching {
         val meta = readMetadata(context, uri)
@@ -95,7 +96,7 @@ object VideoEngine {
         val scale = if (max(uprightW, uprightH) > maxEdge) maxEdge.toFloat() / max(uprightW, uprightH) else 1f
         val encW = (((uprightW * scale).roundToInt()) / 16 * 16).coerceAtLeast(256)
         val encH = (((uprightH * scale).roundToInt()) / 16 * 16).coerceAtLeast(256)
-        val fps = meta.fps.coerceIn(24, 30)
+        val fps = if (params.super8.amount > 0f && params.super8.cadenceFps == 18) 18 else meta.fps.coerceIn(24, 30)
         val totalFrames = ((meta.durationMs / 1000.0) * fps).roundToInt().coerceIn(2, 900)
 
         val tempOutFile = File(context.cacheDir, "seelut_export_${System.currentTimeMillis()}.mp4")
@@ -142,7 +143,9 @@ object VideoEngine {
                         params = params,
                         lut = lut,
                         splitBeforeX = -1f,
-                        includeMaskOverlay = false
+                        includeMaskOverlay = false,
+                        lut2 = lut2,
+                        timeSec = timeUs / 1_000_000f
                     )
                     val canvas: Canvas = inputSurface.lockCanvas(null)
                     try {

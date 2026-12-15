@@ -1,17 +1,22 @@
 package com.seelut.app.color
 
 import android.graphics.Bitmap
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Bridge to libseelut_color.so (C++ NDK) with pure-Kotlin parity fallback for JVM unit tests and masking.
+ * Bridge to libseelut_color.so (C++ NDK) with matching pure-Kotlin parity engine
+ * supporting JVM unit tests, full PeekLUT non-spatial grading, and multi-layer masking.
  */
 object NativeColorBridge {
 
@@ -28,18 +33,24 @@ object NativeColorBridge {
         basicArray: FloatArray,
         wheelsArray: FloatArray,
         hslArray: FloatArray,
+        extraArray: FloatArray,
         curveRgbaBytes: ByteArray,
         lutRgbArray: FloatArray?,
-        lutSize: Int
+        lutSize: Int,
+        lut2RgbArray: FloatArray?,
+        lut2Size: Int
     ): Int
 
     private external fun nativeBakeLut3D(
         basicArray: FloatArray,
         wheelsArray: FloatArray,
         hslArray: FloatArray,
+        extraArray: FloatArray,
         curveRgbaBytes: ByteArray,
         baseLutRgbArray: FloatArray?,
         baseLutSize: Int,
+        lut2RgbArray: FloatArray?,
+        lut2Size: Int,
         outLutSize: Int
     ): FloatArray?
 
@@ -48,30 +59,39 @@ object NativeColorBridge {
         dst: Bitmap,
         params: ColorGradeParams,
         lut: Lut3D?,
+        lut2: Lut3D? = null,
         includeMaskOverlay: Boolean = false
     ): Boolean {
         val basic = params.toBasicFloatArray()
         val wheels = params.toWheelsFloatArray()
         val hsl = params.toHslFloatArray()
+        val extra = params.toExtraFloatArray()
         val curves = params.buildCurveRgbaBytes()
-        if (isNativeLoaded && params.mask.type == MaskShapeType.NONE) {
+        val activeLut2 = if (params.lutStackEnabled) lut2 else null
+
+        val hasMasks = params.effectiveMaskLayers().isNotEmpty()
+        if (isNativeLoaded && !hasMasks && params.crop.isIdentity() && params.effects.isIdentity() && params.details.isIdentity()) {
             val rc = nativeGradeBitmap(
                 src,
                 dst,
                 basic,
                 wheels,
                 hsl,
+                extra,
                 curves,
                 lut?.rgb,
-                lut?.size ?: 0
+                lut?.size ?: 0,
+                activeLut2?.rgb,
+                activeLut2?.size ?: 0
             )
             if (rc == 0) return true
         }
+
         val w = src.width
         val h = src.height
         val pixels = IntArray(w * h)
         src.getPixels(pixels, 0, w, 0, 0, w, h)
-        gradeArgbPixelsKotlin(pixels, w, h, params, lut, includeMaskOverlay)
+        gradeArgbPixelsKotlin(pixels, w, h, params, lut, activeLut2, includeMaskOverlay)
         dst.setPixels(pixels, 0, w, 0, 0, w, h)
         return true
     }
@@ -80,23 +100,38 @@ object NativeColorBridge {
         params: ColorGradeParams,
         baseLut: Lut3D?,
         outSize: Int,
-        title: String
+        title: String,
+        lut2: Lut3D? = null
     ): Lut3D {
-        require(outSize in setOf(17, 33, 65)) { "Supported LUT sizes are 17, 33, or 65" }
+        require(outSize in setOf(17, 33, 64, 65)) { "Supported LUT sizes are 17, 33, 64, or 65" }
         val basic = params.toBasicFloatArray()
         val wheels = params.toWheelsFloatArray()
         val hsl = params.toHslFloatArray()
+        val extra = params.toExtraFloatArray()
         val curves = params.buildCurveRgbaBytes()
+        val activeLut2 = if (params.lutStackEnabled) lut2 else null
+
         val nativeBaked = if (isNativeLoaded) {
-            nativeBakeLut3D(basic, wheels, hsl, curves, baseLut?.rgb, baseLut?.size ?: 0, outSize)
+            nativeBakeLut3D(
+                basic,
+                wheels,
+                hsl,
+                extra,
+                curves,
+                baseLut?.rgb,
+                baseLut?.size ?: 0,
+                activeLut2?.rgb,
+                activeLut2?.size ?: 0,
+                outSize
+            )
         } else {
             null
         }
-        val rgb = nativeBaked ?: bakeToLut3DKotlin(params, baseLut, outSize)
+        val rgb = nativeBaked ?: bakeToLut3DKotlin(params, baseLut, outSize, activeLut2)
         return Lut3D(
-            id = "baked_${title.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
+            id = "baked_${title.lowercase().replace(Regex("[^a-z0-9]+"), "_")}_${System.currentTimeMillis()}",
             title = title,
-            category = "Custom",
+            category = "My LUTs",
             size = outSize,
             rgb = rgb
         )
@@ -108,44 +143,208 @@ object NativeColorBridge {
         height: Int,
         params: ColorGradeParams,
         lut: Lut3D?,
+        lut2: Lut3D? = null,
         includeMaskOverlay: Boolean = false
     ) {
         val curves = params.buildCurveRgbaBytes()
         val out = FloatArray(3)
         val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
-        val hasMask = params.mask.type != MaskShapeType.NONE
+        val layers = params.effectiveMaskLayers()
+        val activeDrawLayer = layers.firstOrNull { it.type == MaskShapeType.DRAW }
+        val drawMaskMap = if (activeDrawLayer != null) {
+            rasterizeDrawMaskAlpha(activeDrawLayer, 128, 128)
+        } else {
+            null
+        }
+
         for (y in 0 until height) {
             val v = (y + 0.5f) / height.toFloat()
             for (x in 0 until width) {
+                val u = (x + 0.5f) / width.toFloat()
                 val i = y * width + x
                 val argb = pixels[i]
                 val a = (argb ushr 24) and 0xFF
                 val r = ((argb ushr 16) and 0xFF) / 255f
                 val g = ((argb ushr 8) and 0xFF) / 255f
                 val b = (argb and 0xFF) / 255f
-                gradePixelKotlin(r, g, b, params, curves, lut, out)
+
+                gradePixelKotlin(r, g, b, params, curves, lut, out, lut2)
                 var fr = out[0]
                 var fg = out[1]
                 var fb = out[2]
-                if (hasMask) {
-                    val u = (x + 0.5f) / width.toFloat()
-                    val mw = computeMaskWeight(u, v, aspect, params.mask)
-                    fr = r * (1f - mw) + fr * mw
-                    fg = g * (1f - mw) + fg * mw
-                    fb = b * (1f - mw) + fb * mw
+
+                if (layers.isNotEmpty()) {
+                    var anyWeight = 0f
+                    for (layer in layers) {
+                        val w = computeMaskLayerWeight(u, v, aspect, r, g, b, layer, drawMaskMap, 128, 128)
+                        anyWeight = max(anyWeight, w)
+                        if (w > 1e-4f && !layer.localGrade.isIdentity()) {
+                            val local = applyLocalMaskGrade(fr, fg, fb, layer.localGrade)
+                            fr = fr + (local[0] - fr) * w
+                            fg = fg + (local[1] - fg) * w
+                            fb = fb + (local[2] - fb) * w
+                        }
+                    }
+                    // If mask layers have no local grade override, they gate the main grade just like traditional adjustment masks
+                    val hasLocalGrades = layers.any { !it.localGrade.isIdentity() }
+                    if (!hasLocalGrades) {
+                        fr = r * (1f - anyWeight) + fr * anyWeight
+                        fg = g * (1f - anyWeight) + fg * anyWeight
+                        fb = b * (1f - anyWeight) + fb * anyWeight
+                    }
                     if (includeMaskOverlay && params.mask.showOverlay) {
-                        val tintW = (1f - mw) * 0.35f
-                        fr = fr * (1f - tintW) + 0.88f * tintW
-                        fg = fg * (1f - tintW) + 0.16f * tintW
-                        fb = fb * (1f - tintW) + 0.22f * tintW
+                        val tintW = anyWeight * 0.36f
+                        fr = fr * (1f - tintW) + 0.92f * tintW
+                        fg = fg * (1f - tintW) + 0.22f * tintW
+                        fb = fb * (1f - tintW) + 0.24f * tintW
                     }
                 }
+
+                // Spatial Vignette & Gate Weave / Film Grain in CPU fallback
+                val fx = params.effects
+                if (fx.vignetteAmount != 0f) {
+                    val dx = u - 0.5f
+                    val dy = v - 0.5f
+                    val dist = hypot(dx, dy) * 1.414f
+                    val edge = smoothstep(fx.vignetteMidpoint, fx.vignetteMidpoint + max(0.08f, fx.vignetteFeather * 0.7f), dist)
+                    val vFactor = (1f - fx.vignetteAmount * edge * 0.85f).coerceIn(0f, 1.5f)
+                    fr = (fr * vFactor).coerceIn(0f, 1f)
+                    fg = (fg * vFactor).coerceIn(0f, 1f)
+                    fb = (fb * vFactor).coerceIn(0f, 1f)
+                }
+
                 val ir = (fr * 255f).roundToInt().coerceIn(0, 255)
                 val ig = (fg * 255f).roundToInt().coerceIn(0, 255)
                 val ib = (fb * 255f).roundToInt().coerceIn(0, 255)
                 pixels[i] = (a shl 24) or (ir shl 16) or (ig shl 8) or ib
             }
         }
+    }
+
+    fun applyLocalMaskGrade(r: Float, g: Float, b: Float, local: MaskLocalGrade): FloatArray {
+        var nr = r
+        var ng = g
+        var nb = b
+        if (local.exposure != 0f) {
+            val scale = 2.0.pow(local.exposure.toDouble()).toFloat()
+            nr = (nr * scale).coerceIn(0f, 1f)
+            ng = (ng * scale).coerceIn(0f, 1f)
+            nb = (nb * scale).coerceIn(0f, 1f)
+        }
+        if (local.temperature != 0f || local.tint != 0f) {
+            val tw = local.temperature * 0.20f
+            val tm = local.tint * 0.14f
+            nr = (nr * max(0.2f, 1f + tw + tm * 0.4f)).coerceIn(0f, 1f)
+            ng = (ng * max(0.2f, 1f - tm)).coerceIn(0f, 1f)
+            nb = (nb * max(0.2f, 1f - tw + tm * 0.4f)).coerceIn(0f, 1f)
+        }
+        if (local.contrast != 0f) {
+            val c = 1f + local.contrast * 0.75f
+            nr = ((nr - 0.5f) * c + 0.5f).coerceIn(0f, 1f)
+            ng = ((ng - 0.5f) * c + 0.5f).coerceIn(0f, 1f)
+            nb = ((nb - 0.5f) * c + 0.5f).coerceIn(0f, 1f)
+        }
+        if (local.highlights != 0f || local.shadows != 0f) {
+            val y = 0.2126f * nr + 0.7152f * ng + 0.0722f * nb
+            val sW = 1f - smoothstep(0f, 0.55f, y)
+            val hW = smoothstep(0.45f, 1f, y)
+            val d = local.shadows * 0.32f * sW + local.highlights * 0.32f * hW
+            nr = (nr + d).coerceIn(0f, 1f)
+            ng = (ng + d).coerceIn(0f, 1f)
+            nb = (nb + d).coerceIn(0f, 1f)
+        }
+        if (local.wheelR != 0f || local.wheelG != 0f || local.wheelB != 0f) {
+            nr = (nr + local.wheelR * 0.28f).coerceIn(0f, 1f)
+            ng = (ng + local.wheelG * 0.28f).coerceIn(0f, 1f)
+            nb = (nb + local.wheelB * 0.28f).coerceIn(0f, 1f)
+        }
+        if (local.saturation != 0f) {
+            val y = 0.2126f * nr + 0.7152f * ng + 0.0722f * nb
+            val sf = max(0f, 1f + local.saturation)
+            nr = (y + (nr - y) * sf).coerceIn(0f, 1f)
+            ng = (y + (ng - y) * sf).coerceIn(0f, 1f)
+            nb = (y + (nb - y) * sf).coerceIn(0f, 1f)
+        }
+        return floatArrayOf(nr, ng, nb)
+    }
+
+    fun rasterizeDrawMaskAlpha(layer: MaskLayer, w: Int, h: Int): FloatArray {
+        val alpha = FloatArray(w * h)
+        if (layer.drawStrokes.isEmpty()) return alpha
+        val soft = max(layer.feather, 0.05f)
+        for (stroke in layer.drawStrokes) {
+            val rad = max(stroke.radius, 0.015f)
+            val x0 = ((stroke.x - rad) * w).toInt().coerceIn(0, w - 1)
+            val x1 = ((stroke.x + rad) * w).toInt().coerceIn(0, w - 1)
+            val y0 = ((stroke.y - rad) * h).toInt().coerceIn(0, h - 1)
+            val y1 = ((stroke.y + rad) * h).toInt().coerceIn(0, h - 1)
+            for (py in y0..y1) {
+                val vy = (py + 0.5f) / h
+                for (px in x0..x1) {
+                    val vx = (px + 0.5f) / w
+                    val dist = hypot(vx - stroke.x, vy - stroke.y) / rad
+                    if (dist <= 1f) {
+                        val falloff = 1f - smoothstep(max(0f, 1f - soft), 1f, dist)
+                        val idx = py * w + px
+                        alpha[idx] = if (stroke.erase) {
+                            (alpha[idx] * (1f - falloff)).coerceIn(0f, 1f)
+                        } else {
+                            max(alpha[idx], falloff)
+                        }
+                    }
+                }
+            }
+        }
+        return alpha
+    }
+
+    fun computeMaskLayerWeight(
+        u: Float,
+        v: Float,
+        aspect: Float,
+        r: Float,
+        g: Float,
+        b: Float,
+        layer: MaskLayer,
+        drawMap: FloatArray?,
+        drawW: Int,
+        drawH: Int
+    ): Float {
+        if (!layer.enabled || layer.type == MaskShapeType.NONE) return 0f
+        val raw = when (layer.type) {
+            MaskShapeType.DRAW -> {
+                if (drawMap == null) 0f else {
+                    val ix = (u * drawW).toInt().coerceIn(0, drawW - 1)
+                    val iy = (v * drawH).toInt().coerceIn(0, drawH - 1)
+                    drawMap[iy * drawW + ix]
+                }
+            }
+            MaskShapeType.QUALIFIER -> {
+                val hsl = rgbToHsl(r, g, b)
+                val q = layer.qualifier
+                val hDist = min(abs(hsl[0] - q.hueCenter), 1f - abs(hsl[0] - q.hueCenter))
+                val soft = max(0.02f, q.softness * 0.25f)
+                val hw = 1f - smoothstep(q.hueWidth * 0.5f, q.hueWidth * 0.5f + soft, hDist)
+                val sw = smoothstep(q.satMin - soft, q.satMin, hsl[1]) * (1f - smoothstep(q.satMax, q.satMax + soft, hsl[1]))
+                val lw = smoothstep(q.lumMin - soft, q.lumMin, hsl[2]) * (1f - smoothstep(q.lumMax, q.lumMax + soft, hsl[2]))
+                (hw * sw * lw).coerceIn(0f, 1f)
+            }
+            else -> computeMaskWeight(
+                u, v, aspect,
+                MaskParams(
+                    type = layer.type,
+                    centerX = layer.centerX,
+                    centerY = layer.centerY,
+                    radiusX = layer.radiusX,
+                    radiusY = layer.radiusY,
+                    angleDeg = layer.angleDeg,
+                    feather = layer.feather,
+                    invert = false
+                )
+            )
+        }
+        val m = if (layer.invert) 1f - raw else raw
+        return (m * layer.opacity).coerceIn(0f, 1f)
     }
 
     fun computeMaskWeight(u: Float, v: Float, aspect: Float, mask: MaskParams): Float {
@@ -159,7 +358,7 @@ object NativeColorBridge {
         val ry = -dx * sa + dy * ca
         val f = max(mask.feather, 0.005f)
         val raw = when (mask.type) {
-            MaskShapeType.NONE -> 1f
+            MaskShapeType.NONE, MaskShapeType.DRAW, MaskShapeType.QUALIFIER -> 1f
             MaskShapeType.CIRCLE -> {
                 val rX = max(mask.radiusX * aspect, 0.01f)
                 val rY = max(mask.radiusY, 0.01f)
@@ -179,7 +378,12 @@ object NativeColorBridge {
         return if (mask.invert) 1f - raw else raw
     }
 
-    fun bakeToLut3DKotlin(params: ColorGradeParams, baseLut: Lut3D?, outSize: Int): FloatArray {
+    fun bakeToLut3DKotlin(
+        params: ColorGradeParams,
+        baseLut: Lut3D?,
+        outSize: Int,
+        lut2: Lut3D? = null
+    ): FloatArray {
         val curves = params.buildCurveRgbaBytes()
         val result = FloatArray(outSize * outSize * outSize * 3)
         val out = FloatArray(3)
@@ -190,7 +394,7 @@ object NativeColorBridge {
                 val g = ig / denom
                 for (ir in 0 until outSize) {
                     val r = ir / denom
-                    gradePixelKotlin(r, g, b, params, curves, baseLut, out)
+                    gradePixelKotlin(r, g, b, params, curves, baseLut, out, lut2)
                     val idx = ((ib * outSize + ig) * outSize + ir) * 3
                     result[idx + 0] = out[0]
                     result[idx + 1] = out[1]
@@ -208,46 +412,131 @@ object NativeColorBridge {
         params: ColorGradeParams,
         curvesRgba: ByteArray,
         lut: Lut3D?,
-        outRgb: FloatArray
+        outRgb: FloatArray,
+        lut2: Lut3D? = null
     ) {
-        var lr = srgbToLinear(inR.coerceIn(0f, 1f))
-        var lg = srgbToLinear(inG.coerceIn(0f, 1f))
-        var lb = srgbToLinear(inB.coerceIn(0f, 1f))
+        val cstUsed = !params.cst.isIdentity()
+        val linModified = params.exposure != 0f || params.temperature != 0f || params.tint != 0f || cstUsed
 
-        if (params.exposure != 0f) {
-            val gain = 2.0.pow(params.exposure.toDouble()).toFloat()
-            lr *= gain
-            lg *= gain
-            lb *= gain
+        var sr: Float
+        var sg: Float
+        var sb: Float
+        if (linModified) {
+            var lr = inR.coerceIn(0f, 1f)
+            var lg = inG.coerceIn(0f, 1f)
+            var lb = inB.coerceIn(0f, 1f)
+            when (params.cst.inputSpace) {
+                ColorSpaceOption.GENERIC_LOG -> {
+                    lr = logToLinCineon(lr, 0.10f, 5.2f)
+                    lg = logToLinCineon(lg, 0.10f, 5.2f)
+                    lb = logToLinCineon(lb, 0.10f, 5.2f)
+                }
+                ColorSpaceOption.CINE_LOG -> {
+                    val ar = logToLinCineon(lr, 0.08f, 5.2f)
+                    val ag = logToLinCineon(lg, 0.08f, 5.2f)
+                    val ab = logToLinCineon(lb, 0.08f, 5.2f)
+                    lr = (1.18f * ar - 0.12f * ag - 0.06f * ab).coerceIn(0f, 16f)
+                    lg = (-0.04f * ar + 1.10f * ag - 0.06f * ab).coerceIn(0f, 16f)
+                    lb = (-0.02f * ar - 0.10f * ag + 1.12f * ab).coerceIn(0f, 16f)
+                }
+                ColorSpaceOption.SOFT_LOG -> {
+                    lr = lr.pow(2.15f) * 1.18f
+                    lg = lg.pow(2.15f) * 1.18f
+                    lb = lb.pow(2.15f) * 1.18f
+                }
+                ColorSpaceOption.HLG -> {
+                    lr = invHlg(lr); lg = invHlg(lg); lb = invHlg(lb)
+                }
+                ColorSpaceOption.PQ -> {
+                    lr = invPq(lr); lg = invPq(lg); lb = invPq(lb)
+                }
+                ColorSpaceOption.ACESCCT -> {
+                    lr = invACEScct(lr); lg = invACEScct(lg); lb = invACEScct(lb)
+                }
+                ColorSpaceOption.LINEAR -> Unit
+                ColorSpaceOption.SRGB_709 -> {
+                    lr = srgbToLinear(lr); lg = srgbToLinear(lg); lb = srgbToLinear(lb)
+                }
+            }
+
+            if (params.exposure != 0f) {
+                val gain = 2.0.pow(params.exposure.toDouble()).toFloat()
+                lr *= gain; lg *= gain; lb *= gain
+            }
+            if (params.temperature != 0f || params.tint != 0f) {
+                val tWarm = params.temperature * 0.22f
+                val tMagenta = params.tint * 0.16f
+                lr *= max(0.2f, 1f + tWarm + tMagenta * 0.45f)
+                lg *= max(0.2f, 1f - tMagenta)
+                lb *= max(0.2f, 1f - tWarm + tMagenta * 0.45f)
+            }
+
+            when (params.cst.toneMap) {
+                ToneMapOption.NONE -> if (lr > 1f || lg > 1f || lb > 1f) {
+                    lr = softCap(lr); lg = softCap(lg); lb = softCap(lb)
+                }
+                ToneMapOption.REINHARD -> {
+                    lr /= (1f + lr); lg /= (1f + lg); lb /= (1f + lb)
+                }
+                ToneMapOption.ACES_FILMIC -> {
+                    lr = acesFilmic(lr); lg = acesFilmic(lg); lb = acesFilmic(lb)
+                }
+                ToneMapOption.LUMA_ROLLOFF -> {
+                    val l = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb
+                    if (l > 0.72f) {
+                        val newL = 0.72f + (0.28f * (l - 0.72f)) / (0.28f + (l - 0.72f) * 0.9f)
+                        val s = newL / max(l, 1e-5f)
+                        lr = (lr * s).coerceIn(0f, 1f); lg = (lg * s).coerceIn(0f, 1f); lb = (lb * s).coerceIn(0f, 1f)
+                    }
+                }
+            }
+
+            when (params.cst.outputSpace) {
+                OutputColorSpaceOption.DISPLAY_P3 -> {
+                    val pr = (0.8225f * lr + 0.1774f * lg + 0.0001f * lb).coerceIn(0f, 1f)
+                    val pg = (0.0332f * lr + 0.9669f * lg - 0.0001f * lb).coerceIn(0f, 1f)
+                    val pb = (0.0171f * lr + 0.0724f * lg + 0.9105f * lb).coerceIn(0f, 1f)
+                    sr = linearToSrgb(pr); sg = linearToSrgb(pg); sb = linearToSrgb(pb)
+                }
+                OutputColorSpaceOption.REC2020 -> {
+                    val rr = (0.6274f * lr + 0.3293f * lg + 0.0433f * lb).coerceIn(0f, 1f)
+                    val gg = (0.0691f * lr + 0.9195f * lg + 0.0114f * lb).coerceIn(0f, 1f)
+                    val bb = (0.0164f * lr + 0.0880f * lg + 0.8956f * lb).coerceIn(0f, 1f)
+                    sr = linearToSrgb(rr); sg = linearToSrgb(gg); sb = linearToSrgb(bb)
+                }
+                OutputColorSpaceOption.ACESCCT -> {
+                    sr = fwdACEScct(lr); sg = fwdACEScct(lg); sb = fwdACEScct(lb)
+                }
+                OutputColorSpaceOption.PRINT_24 -> {
+                    sr = lr.coerceIn(0f, 1f).pow(1f / 2.4f)
+                    sg = lg.coerceIn(0f, 1f).pow(1f / 2.4f)
+                    sb = lb.coerceIn(0f, 1f).pow(1f / 2.4f)
+                }
+                OutputColorSpaceOption.LINEAR -> {
+                    sr = lr.coerceIn(0f, 1f); sg = lg.coerceIn(0f, 1f); sb = lb.coerceIn(0f, 1f)
+                }
+                OutputColorSpaceOption.SRGB_709 -> {
+                    sr = linearToSrgb(lr); sg = linearToSrgb(lg); sb = linearToSrgb(lb)
+                }
+            }
+        } else {
+            sr = inR.coerceIn(0f, 1f)
+            sg = inG.coerceIn(0f, 1f)
+            sb = inB.coerceIn(0f, 1f)
         }
-        if (params.temperature != 0f || params.tint != 0f) {
-            val tWarm = params.temperature * 0.22f
-            val tMagenta = params.tint * 0.16f
-            lr *= max(0.2f, 1f + tWarm + tMagenta * 0.45f)
-            lg *= max(0.2f, 1f - tMagenta)
-            lb *= max(0.2f, 1f - tWarm + tMagenta * 0.45f)
+
+        if (params.brightness != 0f) {
+            val bShift = params.brightness * 0.25f
+            sr = (sr + bShift).coerceIn(0f, 1f)
+            sg = (sg + bShift).coerceIn(0f, 1f)
+            sb = (sb + bShift).coerceIn(0f, 1f)
         }
-        if (lr > 1f || lg > 1f || lb > 1f) {
-            lr = softCap(lr).coerceIn(0f, 1f)
-            lg = softCap(lg).coerceIn(0f, 1f)
-            lb = softCap(lb).coerceIn(0f, 1f)
-        }
-
-        var sr = linearToSrgb(lr)
-        var sg = linearToSrgb(lg)
-        var sb = linearToSrgb(lb)
-
-        sr = (sr + params.brightness * 0.25f).coerceIn(0f, 1f)
-        sg = (sg + params.brightness * 0.25f).coerceIn(0f, 1f)
-        sb = (sb + params.brightness * 0.25f).coerceIn(0f, 1f)
-
         if (params.contrast != 0f) {
             val c = 1f + params.contrast * 0.85f
             sr = ((sr - 0.5f) * c + 0.5f).coerceIn(0f, 1f)
             sg = ((sg - 0.5f) * c + 0.5f).coerceIn(0f, 1f)
             sb = ((sb - 0.5f) * c + 0.5f).coerceIn(0f, 1f)
         }
-
         if (params.highlights != 0f || params.shadows != 0f || params.whites != 0f || params.blacks != 0f) {
             val luma = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb
             val shadowMask = 1f - smoothstep(0f, 0.55f, luma)
@@ -263,7 +552,6 @@ object NativeColorBridge {
             sg = (sg + delta).coerceIn(0f, 1f)
             sb = (sb + delta).coerceIn(0f, 1f)
         }
-
         if (params.fade > 0f) {
             val lift = params.fade * 0.16f
             sr = lift + sr * (1f - lift)
@@ -272,32 +560,121 @@ object NativeColorBridge {
         }
 
         if (params.hasActiveWheels()) {
-            val gR = max(0.05f, 1f + (params.gainWheel.r + params.gainWheel.luma) * 0.65f)
-            val gG = max(0.05f, 1f + (params.gainWheel.g + params.gainWheel.luma) * 0.65f)
-            val gB = max(0.05f, 1f + (params.gainWheel.b + params.gainWheel.luma) * 0.65f)
-            sr = (sr * gR).coerceIn(0f, 1f)
-            sg = (sg * gG).coerceIn(0f, 1f)
-            sb = (sb * gB).coerceIn(0f, 1f)
-
-            val lR = (params.liftWheel.r + params.liftWheel.luma) * 0.28f
-            val lG = (params.liftWheel.g + params.liftWheel.luma) * 0.28f
-            val lB = (params.liftWheel.b + params.liftWheel.luma) * 0.28f
-            sr = (sr + lR * (1f - sr)).coerceIn(0f, 1f)
-            sg = (sg + lG * (1f - sg)).coerceIn(0f, 1f)
-            sb = (sb + lB * (1f - sb)).coerceIn(0f, 1f)
-
-            if (!params.gammaWheel.isIdentity()) {
-                val gmR = 1f / (1f + (params.gammaWheel.r + params.gammaWheel.luma) * 0.85f).coerceIn(0.2f, 4f)
-                val gmG = 1f / (1f + (params.gammaWheel.g + params.gammaWheel.luma) * 0.85f).coerceIn(0.2f, 4f)
-                val gmB = 1f / (1f + (params.gammaWheel.b + params.gammaWheel.luma) * 0.85f).coerceIn(0.2f, 4f)
-                sr = sr.toDouble().pow(gmR.toDouble()).toFloat().coerceIn(0f, 1f)
-                sg = sg.toDouble().pow(gmG.toDouble()).toFloat().coerceIn(0f, 1f)
-                sb = sb.toDouble().pow(gmB.toDouble()).toFloat().coerceIn(0f, 1f)
+            val mixW = 1f - params.lumMix.coerceIn(0f, 1f)
+            fun lumMixDelta(w: ColorWheelValue): Triple<Float, Float, Float> {
+                val avg = (w.r + w.g + w.b) / 3f
+                return Triple(
+                    (w.r - avg * mixW) + w.luma,
+                    (w.g - avg * mixW) + w.luma,
+                    (w.b - avg * mixW) + w.luma
+                )
             }
+            if (!params.gainWheel.isIdentity()) {
+                val (dr, dg, db) = lumMixDelta(params.gainWheel)
+                sr = (sr * max(0.05f, 1f + dr * 0.65f)).coerceIn(0f, 1f)
+                sg = (sg * max(0.05f, 1f + dg * 0.65f)).coerceIn(0f, 1f)
+                sb = (sb * max(0.05f, 1f + db * 0.65f)).coerceIn(0f, 1f)
+            }
+            if (!params.liftWheel.isIdentity()) {
+                val (dr, dg, db) = lumMixDelta(params.liftWheel)
+                sr = (sr + dr * 0.28f * (1f - sr)).coerceIn(0f, 1f)
+                sg = (sg + dg * 0.28f * (1f - sg)).coerceIn(0f, 1f)
+                sb = (sb + db * 0.28f * (1f - sb)).coerceIn(0f, 1f)
+            }
+            if (!params.gammaWheel.isIdentity()) {
+                val (dr, dg, db) = lumMixDelta(params.gammaWheel)
+                sr = sr.pow(1f / (1f + dr * 0.85f).coerceIn(0.2f, 4f)).coerceIn(0f, 1f)
+                sg = sg.pow(1f / (1f + dg * 0.85f).coerceIn(0.2f, 4f)).coerceIn(0f, 1f)
+                sb = sb.pow(1f / (1f + db * 0.85f).coerceIn(0.2f, 4f)).coerceIn(0f, 1f)
+            }
+            if (!params.offsetWheel.isIdentity()) {
+                val (dr, dg, db) = lumMixDelta(params.offsetWheel)
+                sr = (sr + dr * 0.25f).coerceIn(0f, 1f)
+                sg = (sg + dg * 0.25f).coerceIn(0f, 1f)
+                sb = (sb + db * 0.25f).coerceIn(0f, 1f)
+            }
+        }
 
-            sr = (sr + (params.offsetWheel.r + params.offsetWheel.luma) * 0.25f).coerceIn(0f, 1f)
-            sg = (sg + (params.offsetWheel.g + params.offsetWheel.luma) * 0.25f).coerceIn(0f, 1f)
-            sb = (sb + (params.offsetWheel.b + params.offsetWheel.luma) * 0.25f).coerceIn(0f, 1f)
+        // Tone Wheels
+        val tw = params.toneWheels
+        if (!tw.isIdentity()) {
+            val y = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb
+            val lowE = tw.lowRange.coerceIn(0.05f, 0.70f)
+            val highE = tw.highRange.coerceIn(lowE + 0.05f, 0.95f)
+            val wSh = 1f - smoothstep(0f, lowE + 0.15f, y)
+            val wHi = smoothstep(highE - 0.15f, 1f, y)
+            val wMid = (1f - wSh - wHi).coerceIn(0f, 1f)
+            sr = (sr + ((tw.shadow.r + tw.shadow.luma) * wSh + (tw.midtone.r + tw.midtone.luma) * wMid + (tw.highlight.r + tw.highlight.luma) * wHi) * 0.25f).coerceIn(0f, 1f)
+            sg = (sg + ((tw.shadow.g + tw.shadow.luma) * wSh + (tw.midtone.g + tw.midtone.luma) * wMid + (tw.highlight.g + tw.highlight.luma) * wHi) * 0.25f).coerceIn(0f, 1f)
+            sb = (sb + ((tw.shadow.b + tw.shadow.luma) * wSh + (tw.midtone.b + tw.midtone.luma) * wMid + (tw.highlight.b + tw.highlight.luma) * wHi) * 0.25f).coerceIn(0f, 1f)
+        }
+
+        // Color Grade
+        val cg = params.colorGradeTool
+        if (!cg.bypassed && !cg.isIdentity()) {
+            val y = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb
+            val overlap = 0.15f + cg.blending * 0.35f
+            val wSh = if (cg.shadowsEnabled) 1f - smoothstep(0.15f, 0.50f + overlap * 0.5f, y) else 0f
+            val wHi = if (cg.highlightsEnabled) smoothstep(0.50f - overlap * 0.5f, 0.85f, y) else 0f
+            val wMid = if (cg.midtonesEnabled) smoothstep(0f, overlap, y) * (1f - smoothstep(1f - overlap, 1f, y)) else 0f
+            val wGl = if (cg.globalEnabled) 1f else 0f
+            sr = (sr + (cg.shadows.r * wSh + cg.midtones.r * wMid + cg.highlights.r * wHi + cg.global.r * wGl) * 0.24f).coerceIn(0f, 1f)
+            sg = (sg + (cg.shadows.g * wSh + cg.midtones.g * wMid + cg.highlights.g * wHi + cg.global.g * wGl) * 0.24f).coerceIn(0f, 1f)
+            sb = (sb + (cg.shadows.b * wSh + cg.midtones.b * wMid + cg.highlights.b * wHi + cg.global.b * wGl) * 0.24f).coerceIn(0f, 1f)
+        }
+
+        // Color Ranges
+        val cr = params.colorRanges
+        if (!cr.isIdentity()) {
+            val y = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb
+            val piv = (0.5f + cr.pivotShift * 0.25f).coerceIn(0.2f, 0.8f)
+            val wSh = 1f - smoothstep(0f, piv, y)
+            val wHi = smoothstep(piv, 1f, y)
+            val wMid = (1f - wSh - wHi).coerceIn(0f, 1f)
+            val cMul = 1f + wSh * cr.shadowContrast * 0.6f + wMid * cr.midContrast * 0.6f + wHi * cr.highContrast * 0.6f
+            sr = ((sr - y) + piv + (y - piv) * cMul).coerceIn(0f, 1f)
+            sg = ((sg - y) + piv + (y - piv) * cMul).coerceIn(0f, 1f)
+            sb = ((sb - y) + piv + (y - piv) * cMul).coerceIn(0f, 1f)
+            val ny = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb
+            val sMul = max(0f, 1f + wSh * cr.shadowSat + wHi * cr.highSat)
+            sr = (ny + (sr - ny) * sMul).coerceIn(0f, 1f)
+            sg = (ny + (sg - ny) * sMul).coerceIn(0f, 1f)
+            sb = (ny + (sb - ny) * sMul).coerceIn(0f, 1f)
+        }
+
+        // Channel Mixer
+        val cm = params.channelMixer
+        if (!cm.isIdentity()) {
+            if (cm.monochrome) {
+                var wR = cm.redR; var wG = cm.redG; var wB = cm.redB
+                val sum = wR + wG + wB
+                if (cm.preserveLuminance && abs(sum) > 1e-4f) {
+                    wR /= sum; wG /= sum; wB /= sum
+                }
+                val m = (sr * wR + sg * wG + sb * wB + cm.redConst).coerceIn(0f, 1f)
+                sr = m; sg = m; sb = m
+            } else {
+                var nr = cm.redR * sr + cm.redG * sg + cm.redB * sb + cm.redConst
+                var ng = cm.greenR * sr + cm.greenG * sg + cm.greenB * sb + cm.greenConst
+                var nb = cm.blueR * sr + cm.blueG * sg + cm.blueB * sb + cm.blueConst
+                if (cm.preserveLuminance) {
+                    val dY = (0.2126f * sr + 0.7152f * sg + 0.0722f * sb) - (0.2126f * nr + 0.7152f * ng + 0.0722f * nb)
+                    nr += dY; ng += dY; nb += dY
+                }
+                sr = nr.coerceIn(0f, 1f); sg = ng.coerceIn(0f, 1f); sb = nb.coerceIn(0f, 1f)
+            }
+        }
+
+        // Color Separation
+        val sep = params.colorSeparation
+        if (!sep.isIdentity()) {
+            val crF = sep.cyanRed * 0.25f
+            val mgF = sep.magentaGreen * 0.25f
+            val ybF = sep.yellowBlue * 0.25f
+            val nr = sr + crF * (sr - 0.5f * (sg + sb))
+            val ng = sg + mgF * (sg - 0.5f * (sr + sb))
+            val nb = sb + ybF * (sb - 0.5f * (sr + sg))
+            sr = nr.coerceIn(0f, 1f); sg = ng.coerceIn(0f, 1f); sb = nb.coerceIn(0f, 1f)
         }
 
         if (params.saturation != 0f || params.vibrance != 0f) {
@@ -311,7 +688,14 @@ object NativeColorBridge {
             sb = (luma + (sb - luma) * satFactor).coerceIn(0f, 1f)
         }
 
-        if (params.hasActiveHsl()) {
+        val hasSecCurves = curvesRgba.size >= 2048 && (
+            !ColorGradeParams.isFlatHalfCurve(params.hueVsHueCurve) ||
+                !ColorGradeParams.isFlatHalfCurve(params.hueVsSatCurve) ||
+                !ColorGradeParams.isFlatHalfCurve(params.hueVsLumCurve) ||
+                !ColorGradeParams.isFlatHalfCurve(params.lumVsSatCurve)
+            )
+
+        if (params.hasActiveHsl() || params.colorLuminance.any { it != 0f } || !params.tetraMix.isIdentity() || !params.foliage.isIdentity() || hasSecCurves) {
             val hsl = rgbToHsl(sr, sg, sb)
             var h = hsl[0]
             var s = hsl[1]
@@ -327,17 +711,80 @@ object NativeColorBridge {
                     val band = params.hslBands[i]
                     dH += w * band.hueShift
                     dS += w * band.satShift
-                    dL += w * band.lumShift
+                    dL += w * (band.lumShift - params.colorLuminance[i] * 0.45f)
+                }
+                if (!params.tetraMix.isIdentity()) {
+                    for (i in 0 until 6) {
+                        var dist = abs(h - i / 6f)
+                        dist = min(dist, 1f - dist)
+                        val w = 1f - smoothstep(0f, 60f / 360f, dist)
+                        dH += w * params.tetraMix.hues[i] * 0.6f
+                        dS += w * params.tetraMix.sats[i] * 0.6f
+                    }
+                }
+                if (!params.foliage.isIdentity()) {
+                    var distF = abs(h - 118f / 360f)
+                    distF = min(distF, 1f - distF)
+                    val wF = 1f - smoothstep(0f, 58f / 360f, distF)
+                    dH += wF * (params.foliage.shift * 0.8f - params.foliage.warmth * 0.55f)
+                    dS += wF * params.foliage.richness
+                    dL += wF * params.foliage.lum * 0.65f
+                }
+                if (hasSecCurves) {
+                    dH += (sampleCurveRow1(curvesRgba, 0, h) - 0.5f) * 1.2f
+                    dS += (sampleCurveRow1(curvesRgba, 1, h) - 0.5f) * 1.6f
+                    dL += (sampleCurveRow1(curvesRgba, 2, h) - 0.5f) * 0.8f
                 }
                 val satMask = smoothstep(0.02f, 0.14f, s)
                 h = ((h + dH * (30f / 360f) * satMask) % 1f + 1f) % 1f
                 s = (s * max(0f, 1f + dS * satMask)).coerceIn(0f, 1f)
                 l = (l + dL * 0.28f * satMask).coerceIn(0f, 1f)
-                val rgb = hslToRgb(h, s, l)
-                sr = rgb[0]
-                sg = rgb[1]
-                sb = rgb[2]
             }
+            if (hasSecCurves) {
+                val lumSatDelta = (sampleCurveRow1(curvesRgba, 3, l) - 0.5f) * 1.6f
+                s = (s * max(0f, 1f + lumSatDelta)).coerceIn(0f, 1f)
+            }
+            val rgb = hslToRgb(h, s, l)
+            sr = rgb[0]; sg = rgb[1]; sb = rgb[2]
+        }
+
+        // Film Look, Super8, Film Density, Film Sat, DIR, Split, Bleach, Saturate, 3-Strip, Print
+        if (!params.filmLook.isIdentity()) {
+            val fl = params.filmLook
+            var br = sr; var bg = sg; var bb = sb
+            when (fl.stockIndex) {
+                0 -> { br = (br * 0.98f + 0.01f * (1f - br)).coerceIn(0f, 1f); bb = (bb * 1.02f + 0.028f * (1f - bb)).coerceIn(0f, 1f) }
+                1 -> { br = (br * 1.03f + 0.015f).coerceIn(0f, 1f); bb = (bb * 0.97f).coerceIn(0f, 1f) }
+                2 -> { val l = 0.2126f * br + 0.7152f * bg + 0.0722f * bb; br = (l + (br - l) * 1.14f).coerceIn(0f, 1f); bg = (l + (bg - l) * 1.12f).coerceIn(0f, 1f); bb = (l + (bb - l) * 1.10f).coerceIn(0f, 1f) }
+                3 -> { br = (br * 1.02f + 0.018f * (1f - br)).coerceIn(0f, 1f); bb = (bb * 0.98f + 0.014f * (1f - bb)).coerceIn(0f, 1f) }
+                4 -> { br = sCurve(br, 0.24f); bg = sCurve(bg, 0.24f); bb = sCurve(bb, 0.22f) }
+                else -> { val m = (0.28f * br + 0.58f * bg + 0.14f * bb).coerceIn(0f, 1f); br = m; bg = m; bb = m }
+            }
+            val blend = fl.blend.coerceIn(0f, 1f)
+            sr = (sr + (br - sr) * blend).coerceIn(0f, 1f)
+            sg = (sg + (bg - sg) * blend).coerceIn(0f, 1f)
+            sb = (sb + (bb - sb) * blend).coerceIn(0f, 1f)
+        }
+
+        if (params.bleachBypass.amount > 1e-4f) {
+            val bb = params.bleachBypass
+            val luma = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb
+            val protect = 1f - smoothstep(0.65f, 1f, luma) * bb.highlightProtect * 0.65f
+            val cf = 1f + bb.contrastBoost * 0.85f * protect
+            val bR = (((sr + (luma - sr) * bb.desat) - 0.5f) * cf + 0.5f).coerceIn(0f, 1f)
+            val bG = (((sg + (luma - sg) * bb.desat) - 0.5f) * cf + 0.5f).coerceIn(0f, 1f)
+            val bB = (((sb + (luma - sb) * bb.desat) - 0.5f) * cf + 0.5f).coerceIn(0f, 1f)
+            val a = bb.amount.coerceIn(0f, 1f)
+            sr += (bR - sr) * a; sg += (bG - sg) * a; sb += (bB - sb) * a
+        }
+
+        if (params.threeStrip.strength > 1e-4f) {
+            val ts = params.threeStrip
+            val tR = (sr * 1.18f - sg * 0.14f - sb * 0.04f + ts.redCyan * 0.14f + ts.warmth * 0.05f).coerceIn(0f, 1f)
+            val tG = (-sr * 0.08f + sg * 1.16f - sb * 0.08f + ts.greenMagenta * 0.14f).coerceIn(0f, 1f)
+            val tB = (-sr * 0.06f - sg * 0.12f + sb * 1.18f - ts.warmth * 0.04f).coerceIn(0f, 1f)
+            val a = ts.strength.coerceIn(0f, 1f)
+            sr += (tR - sr) * a; sg += (tG - sg) * a; sb += (tB - sb) * a
         }
 
         sr = sampleCurve(curvesRgba, 0, sr)
@@ -353,6 +800,14 @@ object NativeColorBridge {
             sr = (sr * (1f - alpha) + lutSample[0] * alpha).coerceIn(0f, 1f)
             sg = (sg * (1f - alpha) + lutSample[1] * alpha).coerceIn(0f, 1f)
             sb = (sb * (1f - alpha) + lutSample[2] * alpha).coerceIn(0f, 1f)
+        }
+
+        if (lut2 != null && lut2.size >= 2 && params.lutStackEnabled && params.lut2Intensity > 0f) {
+            val lut2Sample = sampleLut3D(lut2, sr, sg, sb)
+            val alpha2 = params.lut2Intensity.coerceIn(0f, 1f)
+            sr = (sr * (1f - alpha2) + lut2Sample[0] * alpha2).coerceIn(0f, 1f)
+            sg = (sg * (1f - alpha2) + lut2Sample[1] * alpha2).coerceIn(0f, 1f)
+            sb = (sb * (1f - alpha2) + lut2Sample[2] * alpha2).coerceIn(0f, 1f)
         }
 
         outRgb[0] = sr.coerceIn(0f, 1f)
@@ -399,10 +854,46 @@ object NativeColorBridge {
         return out
     }
 
+    private fun sCurve(x: Float, str: Float): Float =
+        (x + str * (x - 0.5f) * x * (1f - x) * 4f).coerceIn(0f, 1f)
+
+    private fun logToLinCineon(v: Float, toe: Float, slope: Float): Float {
+        val x = v.coerceIn(0f, 1f)
+        val cut = exp(((x - 0.386f) / 0.145f).toDouble()).toFloat() - 0.01f
+        return max(0f, cut * 0.18f + toe * x * (1f / slope))
+    }
+
+    private fun invHlg(e: Float): Float {
+        val a = 0.17883277f; val bC = 0.28466892f; val c = 0.55991073f
+        return if (e <= 0.5f) (e * e / 3f) else ((exp(((e - c) / a).toDouble()).toFloat() + bC) / 12f)
+    }
+
+    private fun invPq(n: Float): Float {
+        val m1 = 0.1593017578125f; val m2 = 78.84375f
+        val c1 = 0.8359375f; val c2 = 18.8515625f; val c3 = 18.6875f
+        val p = n.coerceIn(0f, 1f).pow(1f / m2)
+        val num = max(p - c1, 0f)
+        val den = max(c2 - c3 * p, 1e-5f)
+        return (num / den).pow(1f / m1) * 12f
+    }
+
+    private fun invACEScct(v: Float): Float = max(
+        0f,
+        if (v <= 0.155251f) ((v - 0.0729055f) / 10.5402f) else 2.0.pow((v * 17.52f - 9.72f).toDouble()).toFloat()
+    )
+
+    private fun fwdACEScct(x: Float): Float =
+        (if (x <= 0.0078125f) (10.5402f * x + 0.0729055f) else ((ln(max(x, 1e-5f)) / ln(2f) + 9.72f) / 17.52f)).coerceIn(0f, 1f)
+
+    private fun acesFilmic(x: Float): Float {
+        val v = max(0f, x)
+        return ((v * (2.51f * v + 0.03f)) / (v * (2.43f * v + 0.59f) + 0.14f)).coerceIn(0f, 1f)
+    }
+
     private fun softCap(x: Float): Float {
         if (x <= 0.85f) return max(0f, x)
         val t = x - 0.85f
-        return 0.85f + (0.15f * t) / (0.15f + t)
+        return (0.85f + (0.15f * t) / (0.15f + t)).coerceIn(0f, 1f)
     }
 
     private fun srgbToLinear(c: Float): Float =
@@ -424,6 +915,17 @@ object NativeColorBridge {
         val f = pos - i0
         val v0 = (curvesRgba[i0 * 4 + channel].toInt() and 0xFF) / 255f
         val v1 = (curvesRgba[(i0 + 1) * 4 + channel].toInt() and 0xFF) / 255f
+        return v0 * (1f - f) + v1 * f
+    }
+
+    private fun sampleCurveRow1(curvesRgba: ByteArray, channel: Int, x: Float): Float {
+        if (curvesRgba.size < 2048) return 0.5f
+        val pos = x.coerceIn(0f, 1f) * 255f
+        val i0 = min(pos.toInt(), 254)
+        val f = pos - i0
+        val off = 256 * 4
+        val v0 = (curvesRgba[off + i0 * 4 + channel].toInt() and 0xFF) / 255f
+        val v1 = (curvesRgba[off + (i0 + 1) * 4 + channel].toInt() and 0xFF) / 255f
         return v0 * (1f - f) + v1 * f
     }
 

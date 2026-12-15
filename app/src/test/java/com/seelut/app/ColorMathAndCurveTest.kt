@@ -105,4 +105,60 @@ class ColorMathAndCurveTest {
         assertTrue("Inverted center should be ~0.0", invCenter < 0.02f)
         assertTrue("Inverted corner should be ~1.0", invCorner > 0.98f)
     }
+
+    @Test
+    fun channelMixerMonochromeProducesEqualChannels() {
+        val params = ColorGradeParams(
+            channelMixer = ChannelMixerParams(redR = 0.3f, redG = 0.59f, redB = 0.11f, monochrome = true)
+        )
+        assertFalse(params.isIdentity())
+        val out = FloatArray(3)
+        NativeColorBridge.gradePixelKotlin(0.9f, 0.2f, 0.4f, params, params.buildCurveRgbaBytes(), null, out)
+        assertTrue(abs(out[0] - out[1]) < 1e-4f)
+        assertTrue(abs(out[1] - out[2]) < 1e-4f)
+    }
+
+    @Test
+    fun dualLutStackAndCube64BakeProduceValidCube() {
+        val lut1 = BuiltInLuts.all.first { it.id == "amber_tide" }
+        val lut2 = BuiltInLuts.all.first { it.id == "tealer" }
+        val params = ColorGradeParams(
+            lutId = lut1.id,
+            lutName = lut1.title,
+            lutIntensity = 0.8f,
+            lutStackEnabled = true,
+            lut2Id = lut2.id,
+            lut2Name = lut2.title,
+            lut2Intensity = 0.5f,
+            bleachBypass = BleachBypassParams(amount = 0.25f)
+        )
+        val baked64 = NativeColorBridge.bakeToLut3D(params, lut1, 64, "Test64", lut2)
+        assertEquals(64, baked64.size)
+        assertEquals(64 * 64 * 64 * 3, baked64.rgb.size)
+        assertTrue(baked64.rgb.all { it in 0f..1f })
+    }
+
+    @Test
+    fun drawMaskAndHslQualifierComputeValidWeights() {
+        val drawLayer = MaskLayer(
+            id = "d1",
+            type = MaskShapeType.DRAW,
+            drawStrokes = listOf(MaskStrokePoint(0.5f, 0.5f, radius = 0.15f))
+        )
+        val map = NativeColorBridge.rasterizeDrawMaskAlpha(drawLayer, 64, 64)
+        val centerAlpha = map[32 * 64 + 32]
+        val cornerAlpha = map[0]
+        assertTrue("Draw center weight should be > 0.9, was $centerAlpha", centerAlpha > 0.9f)
+        assertTrue("Draw corner weight should be < 0.05, was $cornerAlpha", cornerAlpha < 0.05f)
+
+        val qualLayer = MaskLayer(
+            id = "q1",
+            type = MaskShapeType.QUALIFIER,
+            qualifier = MaskQualifierParams(hueCenter = 0f, hueWidth = 0.16f, satMin = 0.2f)
+        )
+        val redW = NativeColorBridge.computeMaskLayerWeight(0.5f, 0.5f, 1f, 0.9f, 0.1f, 0.1f, qualLayer, null, 0, 0)
+        val cyanW = NativeColorBridge.computeMaskLayerWeight(0.5f, 0.5f, 1f, 0.1f, 0.9f, 0.9f, qualLayer, null, 0, 0)
+        assertTrue("Red pixel should match red qualifier, was $redW", redW > 0.7f)
+        assertTrue("Cyan pixel should not match red qualifier, was $cyanW", cyanW < 0.1f)
+    }
 }

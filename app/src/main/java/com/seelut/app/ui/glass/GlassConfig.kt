@@ -4,10 +4,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
 enum class GlassPreset(val label: String, val subtitle: String) {
-    CLEAR("Clear", "iOS Clear"),
+    CLEAR("Clear", "Ultra-Clear Liquid"),
     FROSTED("Frosted", "Satin"),
     BLUR("Blur", "Soft"),
-    CUSTOM("Custom", "Tersuai")
+    CUSTOM("Custom", "Custom")
 }
 
 @Immutable
@@ -20,28 +20,27 @@ data class GlassConfig(
     /** 0f..100f lens refraction strength */
     val refraction: Float = 70f,
     /** 0f..3f dp */
-    val rimWidthDp: Float = 0.8f,
+    val rimWidthDp: Float = 0.9f,
     /** 0f..1f rim highlight intensity */
-    val rimShine: Float = 0.75f,
+    val rimShine: Float = 0.85f,
     /** 0f..1f chromatic dispersion */
-    val chromaticDispersion: Float = 0.15f,
+    val chromaticDispersion: Float = 0.55f,
     val tintColorArgb: Int = 0xFFFFFFFF.toInt(),
     /** 0f..0.6f surface tint opacity */
-    val tintStrength: Float = 0.08f,
+    val tintStrength: Float = 0.05f,
     /** 0.5f..2.0f backdrop saturation */
-    val backdropSaturation: Float = 1.25f,
+    val backdropSaturation: Float = 1.30f,
     /** 4f..40f dp */
     val cornerRadiusDp: Float = 28f,
     /** 0f..0.6f shadow opacity */
-    val shadowStrength: Float = 0.22f,
+    val shadowStrength: Float = 0.24f,
     /** 0.5f..1.5f animation speed multiplier */
     val animationSpeed: Float = 1.0f,
     /** 0.2f..1.0f spring damping/flexibility */
-    val springFlexibility: Float = 0.6f
+    val springFlexibility: Float = 0.65f
 ) {
     fun surfaceVeilAlpha(): Float {
-        // Higher transparency means lower dark/tint veil over backdrop; Clear (92%) stays crystal clear with thin protective legibility scrim
-        return ((1f - transparency) * 0.65f + tintStrength * 0.35f).coerceIn(0.03f, 0.88f)
+        return ((1f - transparency) * 0.55f + tintStrength * 0.35f).coerceIn(0.02f, 0.88f)
     }
 
     fun tintColor(): Color = Color(tintColorArgb)
@@ -62,16 +61,16 @@ data class GlassConfig(
             transparency = 0.92f,
             blurDp = 2f,
             refraction = 70f,
-            rimWidthDp = 0.8f,
-            rimShine = 0.78f,
-            chromaticDispersion = 0.18f,
+            rimWidthDp = 0.9f,
+            rimShine = 0.85f,
+            chromaticDispersion = 0.55f,
             tintColorArgb = 0xFFFFFFFF.toInt(),
-            tintStrength = 0.06f,
-            backdropSaturation = 1.25f,
+            tintStrength = 0.05f,
+            backdropSaturation = 1.30f,
             cornerRadiusDp = 28f,
             shadowStrength = 0.24f,
             animationSpeed = 1.0f,
-            springFlexibility = 0.6f
+            springFlexibility = 0.65f
         )
 
         val Frosted = GlassConfig(

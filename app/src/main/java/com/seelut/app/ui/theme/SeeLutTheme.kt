@@ -19,22 +19,24 @@ data class SeeLutColors(
     val labelTertiary: Color,
     val hairline: Color,
     val accent: Color,
+    val coralAccent: Color,
     val destructive: Color,
     val neutralMatteCanvas: Color,
     val isColorAccurate: Boolean
 )
 
 val DarkStudioColors = SeeLutColors(
-    baseBackground = Color(0xFF0A0A0C),
-    elevatedSurface = Color(0xFF161619),
-    secondarySurface = Color(0xFF202024),
+    baseBackground = Color(0xFF000000),
+    elevatedSurface = Color(0xFF131418),
+    secondarySurface = Color(0xFF1D1F25),
     labelPrimary = Color(0xFFFFFFFF),
-    labelSecondary = Color(0xFFB8B8C0),
-    labelTertiary = Color(0xFF808088),
-    hairline = Color.White.copy(alpha = 0.12f),
-    accent = Color(0xFF0A84FF),
+    labelSecondary = Color(0xFFAEB4C0),
+    labelTertiary = Color(0xFF727885),
+    hairline = Color.White.copy(alpha = 0.14f),
+    accent = Color(0xFF1FB6FF),
+    coralAccent = Color(0xFFE05263),
     destructive = Color(0xFFFF453A),
-    neutralMatteCanvas = Color(0xFF0A0A0C),
+    neutralMatteCanvas = Color(0xFF000000),
     isColorAccurate = false
 )
 
@@ -45,8 +47,9 @@ val ColorAccurateColors = SeeLutColors(
     labelPrimary = Color(0xFFF5F5F5),
     labelSecondary = Color(0xFFD0D0D4),
     labelTertiary = Color(0xFFA0A0A6),
-    hairline = Color.White.copy(alpha = 0.14f),
-    accent = Color(0xFF0A84FF),
+    hairline = Color.White.copy(alpha = 0.16f),
+    accent = Color(0xFF1FB6FF),
+    coralAccent = Color(0xFFE05263),
     destructive = Color(0xFFFF453A),
     neutralMatteCanvas = Color(0xFF808080),
     isColorAccurate = true
@@ -55,13 +58,13 @@ val ColorAccurateColors = SeeLutColors(
 val LocalSeeLutColors = staticCompositionLocalOf { DarkStudioColors }
 
 object SeeLutType {
-    val LargeTitle = TextStyle(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
+    val LargeTitle = TextStyle(fontSize = 29.sp, lineHeight = 35.sp, fontWeight = FontWeight.Bold)
     val Title = TextStyle(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
-    val Headline = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
-    val Body = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal)
-    val Callout = TextStyle(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
-    val Footnote = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal)
-    val Caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+    val Headline = TextStyle(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+    val Body = TextStyle(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Normal)
+    val Callout = TextStyle(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+    val Footnote = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal)
+    val Caption = TextStyle(fontSize = 11.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
 }
 
 @Composable

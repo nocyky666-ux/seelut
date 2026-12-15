@@ -1,60 +1,42 @@
 package com.seelut.app
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.seelut.app.color.BuiltInLuts
-import com.seelut.app.color.ColorGradeParams
-import com.seelut.app.color.GlesColorRenderer
-import com.seelut.app.color.Lut3D
-import com.seelut.app.color.LutParser
-import com.seelut.app.color.MaskShapeType
-import com.seelut.app.color.NativeColorBridge
-import com.seelut.app.project.HistogramData
-import com.seelut.app.project.MediaExporter
-import com.seelut.app.project.ProjectRepository
-import com.seelut.app.project.SavedProject
-import com.seelut.app.ui.glass.GlassConfig
+import com.seelut.app.color.*
+import com.seelut.app.project.*
 import com.seelut.app.ui.glass.LiquidGlassTabBar
 import com.seelut.app.ui.glass.LiquidTabItem
-import com.seelut.app.ui.screens.ColorLutScreen
-import com.seelut.app.ui.screens.GlassSettingsScreen
-import com.seelut.app.ui.screens.HomeScreen
-import com.seelut.app.ui.screens.PhotoEditorScreen
-import com.seelut.app.ui.screens.VideoEditorScreen
+import com.seelut.app.ui.screens.EditorScreen
+import com.seelut.app.ui.screens.LutsLibraryScreen
+import com.seelut.app.ui.screens.ProjectsScreen
+import com.seelut.app.ui.screens.SettingsModalDialog
 import com.seelut.app.ui.theme.SeeLutTheme
 import com.seelut.app.video.VideoEngine
 import com.seelut.app.video.VideoMetadata
@@ -96,166 +78,343 @@ private fun SeeLutRootApp() {
         }.getOrDefault(false)
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var rootTab by remember { mutableIntStateOf(0) } // 0 = Projects, 1 = LUTs
     var glassConfig by remember { mutableStateOf(repo.loadGlassConfig()) }
+    var appPrefs by remember { mutableStateOf(repo.loadAppPrefs()) }
     var colorAccurateMode by remember { mutableStateOf(false) }
+    var showSettingsModal by remember { mutableStateOf(false) }
+    var showInteractiveTour by remember { mutableStateOf(false) }
 
-    // Shared photo + color grade state
-    var activePhotoUri by remember { mutableStateOf<Uri?>(null) }
-    var activeProjectId by remember { mutableStateOf("sample_default") }
-    var activeProjectName by remember { mutableStateOf("Sampel Pemandangan") }
-    var grade by remember { mutableStateOf(ColorGradeParams()) }
+    // Library state
+    var projects by remember {
+        mutableStateOf(
+            repo.loadProjects().ifEmpty {
+                listOf(
+                    SavedProject(
+                        id = "starter_photo",
+                        name = "Starter Scene",
+                        photoUriString = null,
+                        isVideo = false,
+                        aspectRatio = 1.333f,
+                        grade = ColorGradeParams()
+                    ),
+                    SavedProject(
+                        id = "starter_video",
+                        name = "Starter Clip",
+                        photoUriString = null,
+                        isVideo = true,
+                        durationMs = 2000L,
+                        aspectRatio = 1.333f,
+                        grade = ColorGradeParams()
+                    )
+                ).also { seeds -> seeds.forEach { repo.saveProject(it) } }
+            }
+        )
+    }
+    var sortOrder by remember { mutableStateOf(ProjectSortOrder.RECENTLY_EDITED) }
+    var batchEditMode by remember { mutableStateOf(false) }
+    var selectedBatchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var copiedGrade by remember { mutableStateOf<ColorGradeParams?>(null) }
+
     var availableLuts by remember { mutableStateOf((BuiltInLuts.all + repo.loadCustomLuts()).distinctBy { it.id }) }
-    var projects by remember { mutableStateOf(repo.loadProjects()) }
+    var linkedFolders by remember { mutableStateOf(repo.loadLinkedFolders()) }
+    var presets by remember { mutableStateOf(repo.loadPresets()) }
+    var librarySelectedLutId by remember { mutableStateOf<String?>("deep_cine") }
 
-    var sourcePreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    // Active Editor Session State
+    var isEditorOpen by remember { mutableStateOf(false) }
+    var activeProject by remember { mutableStateOf<SavedProject?>(null) }
+    var grade by remember { mutableStateOf(ColorGradeParams()) }
+    var undoStack by remember { mutableStateOf<List<ColorGradeParams>>(emptyList()) }
+    var redoStack by remember { mutableStateOf<List<ColorGradeParams>>(emptyList()) }
+
+    var sourceMediaBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var renderedPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var histogram by remember { mutableStateOf<HistogramData?>(null) }
-    var showHistogram by remember { mutableStateOf(false) }
+    var sourceThumb by remember { mutableStateOf<Bitmap?>(null) }
+    var scopes by remember { mutableStateOf(ScopesData()) }
     var splitEnabled by remember { mutableStateOf(false) }
     var splitPosition by remember { mutableFloatStateOf(0.5f) }
+    var showMaskOverlayTint by remember { mutableStateOf(true) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var pendingBakedCube by remember { mutableStateOf<Lut3D?>(null) }
 
-    // Video Studio state
-    var activeVideoUri by remember { mutableStateOf<Uri?>(null) }
+    // Video Editor state
     var videoMeta by remember { mutableStateOf(VideoMetadata(2000L, 640, 480, 0, 30)) }
     var videoPositionMs by remember { mutableLongStateOf(0L) }
     var isVideoPlaying by remember { mutableStateOf(false) }
-    var videoSourceFrame by remember { mutableStateOf<Bitmap?>(null) }
-    var renderedVideoFrame by remember { mutableStateOf<Bitmap?>(null) }
-    var videoHistogram by remember { mutableStateOf<HistogramData?>(null) }
-    var videoExportProgress by remember { mutableStateOf<Float?>(null) }
-    var videoStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isVideoMuted by remember { mutableStateOf(false) }
+    var exportProgress by remember { mutableStateOf<Float?>(null) }
 
-    val selectedLut = remember(grade.lutId, availableLuts) {
+    fun pushGradeEdit(next: ColorGradeParams) {
+        if (next == grade) return
+        undoStack = (undoStack + grade).takeLast(40)
+        redoStack = emptyList()
+        grade = next
+    }
+
+    fun persistCurrentProject() {
+        val proj = activeProject ?: return
+        val updatedProj = proj.copy(grade = grade, updatedAtMillis = System.currentTimeMillis())
+        activeProject = updatedProj
+        scope.launch {
+            val nextList = withContext(Dispatchers.IO) {
+                repo.saveProject(updatedProj)
+                repo.loadProjects()
+            }
+            projects = nextList
+        }
+    }
+
+    fun openProjectInEditor(proj: SavedProject) {
+        activeProject = proj
+        grade = proj.grade
+        undoStack = emptyList()
+        redoStack = emptyList()
+        videoPositionMs = 0L
+        isVideoPlaying = false
+        splitEnabled = false
+        isEditorOpen = true
+    }
+
+    fun closeEditorAndSave() {
+        isVideoPlaying = false
+        persistCurrentProject()
+        isEditorOpen = false
+    }
+
+    BackHandler(enabled = isEditorOpen) {
+        closeEditorAndSave()
+    }
+
+    val selectedLut1 = remember(grade.lutId, availableLuts) {
         availableLuts.firstOrNull { it.id == grade.lutId }
     }
+    val selectedLut2 = remember(grade.lut2Id, grade.lutStackEnabled, availableLuts) {
+        if (grade.lutStackEnabled) availableLuts.firstOrNull { it.id == grade.lut2Id } else null
+    }
 
-    LaunchedEffect(activePhotoUri) {
-        sourcePreviewBitmap = withContext(Dispatchers.IO) {
-            MediaExporter.loadOrientedBitmap(context, activePhotoUri, R.drawable.sample_scene, maxDim = 1280)
+    // Auto-clear transient status banner
+    LaunchedEffect(statusMessage) {
+        if (statusMessage != null) {
+            delay(2800L)
+            statusMessage = null
         }
     }
 
-    LaunchedEffect(sourcePreviewBitmap, grade, selectedLut, splitEnabled, splitPosition, showHistogram) {
-        val src = sourcePreviewBitmap ?: return@LaunchedEffect
-        val split = if (splitEnabled) splitPosition else -1f
-        val showOverlay = grade.mask.type != MaskShapeType.NONE && grade.mask.showOverlay && !splitEnabled
-        val (outBmp, hist) = withContext(Dispatchers.Default) {
-            val rendered = renderer.renderSync(src, grade, selectedLut, split, showOverlay)
-            val computedHist = if (showHistogram) MediaExporter.computeHistogram(rendered) else null
-            rendered to computedHist
+    // Load metadata / photo source when active project changes
+    val activeUri = remember(activeProject?.photoUriString) {
+        activeProject?.photoUriString?.let { Uri.parse(it) }
+    }
+    val isActiveVideo = activeProject?.isVideo == true
+
+    LaunchedEffect(isEditorOpen, activeProject?.id, activeUri, isActiveVideo) {
+        if (!isEditorOpen) return@LaunchedEffect
+        if (isActiveVideo) {
+            val meta = withContext(Dispatchers.IO) { VideoEngine.readMetadata(context, activeUri) }
+            videoMeta = meta
+            val firstFrame = withContext(Dispatchers.IO) {
+                VideoEngine.extractFrame(context, activeUri, 0L, exact = true, maxDim = 960)
+                    ?: MediaExporter.loadOrientedBitmap(context, null, R.drawable.sample_scene, maxDim = 960)
+            }
+            sourceMediaBitmap = firstFrame
+            sourceThumb = Bitmap.createScaledBitmap(firstFrame, 200, (200f * firstFrame.height / firstFrame.width.coerceAtLeast(1)).toInt().coerceAtLeast(100), true)
+        } else {
+            val photo = withContext(Dispatchers.IO) {
+                MediaExporter.loadOrientedBitmap(context, activeUri, R.drawable.sample_scene, maxDim = 1280)
+            }
+            sourceMediaBitmap = photo
+            sourceThumb = Bitmap.createScaledBitmap(photo, 200, (200f * photo.height / photo.width.coerceAtLeast(1)).toInt().coerceAtLeast(100), true)
         }
-        renderedPreviewBitmap = outBmp
-        histogram = hist
     }
 
-    // Video metadata loading
-    LaunchedEffect(activeVideoUri) {
-        videoMeta = withContext(Dispatchers.IO) {
-            VideoEngine.readMetadata(context, activeVideoUri)
-        }
-        videoPositionMs = 0L
+    // Synchronized Audio player while Video plays in Editor
+    val mediaPlayer = remember { MediaPlayer() }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { mediaPlayer.release() } }
     }
-
-    // Video playback loop: sequentially decode + advance so frames never cancel each other mid-extract
-    LaunchedEffect(selectedTab, isVideoPlaying, activeVideoUri, videoMeta.durationMs) {
-        if (selectedTab != 2) {
-            if (isVideoPlaying) isVideoPlaying = false
-            return@LaunchedEffect
-        }
-        if (isVideoPlaying) {
-            while (isVideoPlaying) {
-                val frame = withContext(Dispatchers.IO) {
-                    VideoEngine.extractFrame(
-                        context = context,
-                        uri = activeVideoUri,
-                        positionMs = videoPositionMs,
-                        exact = false,
-                        maxDim = 720
-                    )
+    LaunchedEffect(isEditorOpen, isActiveVideo, activeUri) {
+        runCatching { mediaPlayer.reset() }
+        if (isEditorOpen && isActiveVideo) {
+            runCatching {
+                if (activeUri == null) {
+                    context.resources.openRawResourceFd(R.raw.sample_clip).use { afd ->
+                        mediaPlayer.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    }
+                } else {
+                    mediaPlayer.setDataSource(context, activeUri)
                 }
-                if (frame != null) videoSourceFrame = frame
-                delay(33L)
-                val next = videoPositionMs + 50L
-                videoPositionMs = if (next >= videoMeta.durationMs) 0L else next
+                mediaPlayer.isLooping = true
+                mediaPlayer.prepare()
             }
         }
     }
-
-    // Extract exact frame when paused/scrubbed on Video tab
-    LaunchedEffect(selectedTab, activeVideoUri, videoPositionMs, isVideoPlaying) {
-        if (selectedTab != 2 || isVideoPlaying) return@LaunchedEffect
-        val frame = withContext(Dispatchers.IO) {
-            VideoEngine.extractFrame(
-                context = context,
-                uri = activeVideoUri,
-                positionMs = videoPositionMs,
-                exact = true,
-                maxDim = 960
-            )
-        }
-        if (frame != null) {
-            videoSourceFrame = frame
+    LaunchedEffect(isVideoMuted, isEditorOpen, isActiveVideo) {
+        val vol = if (isVideoMuted) 0f else 1f
+        runCatching { mediaPlayer.setVolume(vol, vol) }
+    }
+    LaunchedEffect(isEditorOpen, isActiveVideo, isVideoPlaying) {
+        if (isEditorOpen && isActiveVideo && isVideoPlaying) {
+            runCatching {
+                mediaPlayer.seekTo(videoPositionMs.toInt())
+                mediaPlayer.start()
+            }
+        } else {
+            runCatching { if (mediaPlayer.isPlaying) mediaPlayer.pause() }
         }
     }
 
-    // Grade extracted video frame with shared shader (Color Wheels + Masking + LUT)
-    LaunchedEffect(videoSourceFrame, grade, selectedLut, splitEnabled, splitPosition, showHistogram) {
-        val src = videoSourceFrame ?: return@LaunchedEffect
-        val split = if (splitEnabled) splitPosition else -1f
-        val showOverlay = grade.mask.type != MaskShapeType.NONE && grade.mask.showOverlay && !splitEnabled
-        val (outBmp, hist) = withContext(Dispatchers.Default) {
-            val rendered = renderer.renderSync(src, grade, selectedLut, split, showOverlay)
-            val computedHist = if (showHistogram) MediaExporter.computeHistogram(rendered) else null
-            rendered to computedHist
-        }
-        renderedVideoFrame = outBmp
-        videoHistogram = hist
-    }
-
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            activePhotoUri = uri
-            activeProjectId = "proj_${UUID.randomUUID()}"
-            activeProjectName = queryDisplayName(context, uri) ?: "Foto Galeri"
-            grade = ColorGradeParams()
-            selectedTab = 1
-        }
-    }
-
-    val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            activeVideoUri = uri
-            videoPositionMs = 0L
+    // Sequential Video playback frame extraction (respecting Super 8 18fps vs 24fps cadence!)
+    LaunchedEffect(isEditorOpen, isActiveVideo, isVideoPlaying, activeUri, videoMeta.durationMs, grade.super8.cadenceFps, grade.super8.amount) {
+        if (!isEditorOpen || !isActiveVideo) {
             isVideoPlaying = false
-            selectedTab = 2
+            return@LaunchedEffect
+        }
+        if (isVideoPlaying) {
+            val cadenceMs = if (grade.super8.amount > 0f && grade.super8.cadenceFps == 18) 56L else 42L
+            while (isVideoPlaying) {
+                val frame = withContext(Dispatchers.IO) {
+                    VideoEngine.extractFrame(context, activeUri, videoPositionMs, exact = false, maxDim = 720)
+                }
+                if (frame != null) sourceMediaBitmap = frame
+                delay(cadenceMs)
+                val next = videoPositionMs + cadenceMs
+                videoPositionMs = if (next >= videoMeta.durationMs) 0L else next
+            }
+        } else {
+            val exactFrame = withContext(Dispatchers.IO) {
+                VideoEngine.extractFrame(context, activeUri, videoPositionMs, exact = true, maxDim = 960)
+            }
+            if (exactFrame != null) sourceMediaBitmap = exactFrame
         }
     }
 
-    val lutImporter = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    // Unified GPU Shader Render + Live Scope Calculator
+    LaunchedEffect(
+        isEditorOpen, sourceMediaBitmap, grade, selectedLut1, selectedLut2,
+        splitEnabled, appPrefs.splitAxis, splitPosition, showMaskOverlayTint, videoPositionMs, appPrefs.scopeMode
+    ) {
+        if (!isEditorOpen) return@LaunchedEffect
+        val src = sourceMediaBitmap ?: return@LaunchedEffect
+        val split = if (splitEnabled) splitPosition else -1f
+        val showOverlay = showMaskOverlayTint && grade.effectiveMaskLayers().isNotEmpty() && !splitEnabled
+        val (outBmp, nextScopes) = withContext(Dispatchers.Default) {
+            val rendered = renderer.renderSync(
+                source = src,
+                params = grade,
+                lut = selectedLut1,
+                splitBeforeX = split,
+                includeMaskOverlay = showOverlay,
+                lut2 = selectedLut2,
+                splitAxis = appPrefs.splitAxis,
+                timeSec = videoPositionMs / 1000f
+            )
+            val computed = if (appPrefs.scopeMode != ScopeMode.HIDDEN) ScopesComputer.compute(rendered) else ScopesData()
+            rendered to computed
+        }
+        renderedPreviewBitmap = outBmp
+        scopes = nextScopes
+    }
+
+    // Media & LUT & Document Tree Pickers
+    fun persistReadPerm(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    var replacingMediaInEditor by remember { mutableStateOf(false) }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        persistReadPerm(uri)
+        scope.launch {
+            val bmp = withContext(Dispatchers.IO) { MediaExporter.loadOrientedBitmap(context, uri, R.drawable.sample_scene, maxDim = 400) }
+            val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.6f, 1.85f)
+            val newProj = if (replacingMediaInEditor && activeProject != null) {
+                replacingMediaInEditor = false
+                activeProject!!.copy(photoUriString = uri.toString(), isVideo = false, aspectRatio = ratio, updatedAtMillis = System.currentTimeMillis())
+            } else {
+                SavedProject(
+                    id = "img_${UUID.randomUUID()}",
+                    name = queryDisplayName(context, uri) ?: "Photo",
+                    photoUriString = uri.toString(),
+                    isVideo = false,
+                    aspectRatio = ratio,
+                    grade = ColorGradeParams()
+                )
+            }
+            withContext(Dispatchers.IO) { repo.saveProject(newProj) }
+            projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+            openProjectInEditor(newProj)
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        persistReadPerm(uri)
+        scope.launch {
+            val meta = withContext(Dispatchers.IO) { VideoEngine.readMetadata(context, uri) }
+            val uprightW = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.height else meta.width
+            val uprightH = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.width else meta.height
+            val ratio = (uprightW.toFloat() / uprightH.coerceAtLeast(1)).coerceIn(0.6f, 1.85f)
+            val newProj = if (replacingMediaInEditor && activeProject != null) {
+                replacingMediaInEditor = false
+                activeProject!!.copy(photoUriString = uri.toString(), isVideo = true, durationMs = meta.durationMs, aspectRatio = ratio, updatedAtMillis = System.currentTimeMillis())
+            } else {
+                SavedProject(
+                    id = "vid_${UUID.randomUUID()}",
+                    name = queryDisplayName(context, uri) ?: "Video",
+                    photoUriString = uri.toString(),
+                    isVideo = true,
+                    durationMs = meta.durationMs,
+                    aspectRatio = ratio,
+                    grade = ColorGradeParams()
+                )
+            }
+            withContext(Dispatchers.IO) { repo.saveProject(newProj) }
+            projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+            openProjectInEditor(newProj)
+        }
+    }
+
+    val previewImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            scope.launch {
+            persistReadPerm(uri)
+            val nextPrefs = appPrefs.copy(previewImageUriString = uri.toString())
+            appPrefs = nextPrefs
+            repo.saveAppPrefs(nextPrefs)
+        }
+    }
+
+    val lutOrMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        persistReadPerm(uri)
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        val name = queryDisplayName(context, uri) ?: "Imported_LUT.cube"
+        scope.launch {
+            if (mime.startsWith("image/") && !name.lowercase().endsWith(".png")) {
+                val newProj = SavedProject("img_${UUID.randomUUID()}", name, uri.toString(), isVideo = false)
+                withContext(Dispatchers.IO) { repo.saveProject(newProj) }
+                projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+                openProjectInEditor(newProj)
+            } else if (mime.startsWith("video/")) {
+                val meta = withContext(Dispatchers.IO) { VideoEngine.readMetadata(context, uri) }
+                val newProj = SavedProject("vid_${UUID.randomUUID()}", name, uri.toString(), isVideo = true, durationMs = meta.durationMs)
+                withContext(Dispatchers.IO) { repo.saveProject(newProj) }
+                projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+                openProjectInEditor(newProj)
+            } else {
                 val imported = withContext(Dispatchers.IO) {
                     runCatching {
-                        val name = queryDisplayName(context, uri) ?: "custom.cube"
                         if (name.lowercase().endsWith(".png")) {
-                            val bmp = context.contentResolver.openInputStream(uri)?.use {
-                                BitmapFactory.decodeStream(it)
-                            } ?: error("Gagal membaca Hald PNG")
+                            val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                                ?: error("Cannot decode Hald PNG")
                             val pixels = IntArray(bmp.width * bmp.height)
                             bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
                             LutParser.parseHaldPng(pixels, bmp.width, bmp.height, name.substringBeforeLast('.'))
                         } else {
                             val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                                ?: error("Gagal membaca file LUT")
+                                ?: error("Cannot read LUT file")
                             LutParser.parseByExtension(name, text)
                         }
                     }
@@ -263,18 +422,27 @@ private fun SeeLutRootApp() {
                 imported.onSuccess { lut ->
                     withContext(Dispatchers.IO) { repo.saveCustomLut(lut) }
                     availableLuts = (BuiltInLuts.all + repo.loadCustomLuts()).distinctBy { it.id }
-                    grade = grade.copy(lutId = lut.id, lutName = lut.title, lutIntensity = 1f)
-                    statusMessage = "LUT dimuat: ${lut.title} (${lut.size}³)"
+                    librarySelectedLutId = lut.id
+                    if (isEditorOpen) pushGradeEdit(grade.copy(lutId = lut.id, lutName = lut.title, lutIntensity = 1f))
+                    statusMessage = "LUT imported: ${lut.title} (${lut.size}³)"
                 }.onFailure { err ->
-                    statusMessage = "Gagal import LUT: ${err.message ?: "format tidak dikenali"}"
+                    statusMessage = "Import failed: ${err.message ?: "unknown format"}"
                 }
             }
         }
     }
 
-    val cubeSaver = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
+    val folderTreePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) {
+            persistReadPerm(treeUri)
+            scope.launch {
+                linkedFolders = withContext(Dispatchers.IO) { repo.addLinkedFolder(treeUri) }
+                availableLuts = withContext(Dispatchers.IO) { (BuiltInLuts.all + repo.loadCustomLuts()).distinctBy { it.id } }
+            }
+        }
+    }
+
+    val cubeSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val lutToWrite = pendingBakedCube ?: return@rememberLauncherForActivityResult
         if (uri != null) {
             scope.launch {
@@ -282,277 +450,387 @@ private fun SeeLutRootApp() {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
                             it.write(LutParser.exportCube(lutToWrite))
-                        } ?: error("Stream tulis tidak tersedia")
+                        } ?: error("Output stream unavailable")
                     }
                 }
                 statusMessage = res.fold(
-                    onSuccess = { "LUT tersimpan (${lutToWrite.size}x${lutToWrite.size}x${lutToWrite.size})" },
-                    onFailure = { "Gagal simpan LUT: ${it.message}" }
+                    onSuccess = { "Exported ${lutToWrite.size}³ .cube + added to My LUTs" },
+                    onFailure = { "Cube save failed: ${it.message}" }
                 )
             }
         }
     }
 
     val effectiveGlass = glassConfig.effectiveForEnvironment(reduceMotion, powerSave)
-    // tabBarBackdrop ONLY wraps the screen Box; LiquidGlassTabBar sits outside as sibling (never nested!)
-    val tabBarBackdrop = rememberLayerBackdrop()
-
+    val rootBackdrop = rememberLayerBackdrop()
     val tabs = remember {
         listOf(
-            LiquidTabItem("home", "Home", R.drawable.ic_home),
-            LiquidTabItem("photo", "Photo", R.drawable.ic_photo),
-            LiquidTabItem("video", "Video", R.drawable.ic_video),
-            LiquidTabItem("color", "Color", R.drawable.ic_color),
-            LiquidTabItem("glass", "Glass", R.drawable.ic_glass)
+            LiquidTabItem("projects", "Projects", R.drawable.ic_home),
+            LiquidTabItem("luts", "LUTs", R.drawable.ic_cube)
         )
     }
 
     SeeLutTheme(colorAccurateMode = colorAccurateMode) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(tabBarBackdrop)
-            ) {
-                when (selectedTab) {
-                    0 -> HomeScreen(
-                        glassConfig = effectiveGlass,
-                        colorAccurateMode = colorAccurateMode,
-                        reduceMotion = reduceMotion,
-                        projects = projects,
-                        onPickPhoto = {
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        onPickVideo = {
-                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                        },
-                        onOpenSamplePhoto = {
-                            activePhotoUri = null
-                            activeProjectId = "sample_default"
-                            activeProjectName = "Sampel Pemandangan"
-                            selectedTab = 1
-                        },
-                        onOpenSampleVideo = {
-                            activeVideoUri = null
-                            videoPositionMs = 0L
-                            isVideoPlaying = false
-                            selectedTab = 2
-                        },
-                        onOpenGlassSettings = { selectedTab = 4 },
-                        onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
-                        onOpenProject = { proj ->
-                            activeProjectId = proj.id
-                            activeProjectName = proj.name
-                            activePhotoUri = proj.photoUriString?.let { Uri.parse(it) }
-                            grade = proj.grade
-                            selectedTab = 1
+        if (isEditorOpen && activeProject != null) {
+            EditorScreen(
+                isVideo = isActiveVideo,
+                previewBitmap = renderedPreviewBitmap ?: sourceMediaBitmap,
+                sourceThumb = sourceThumb,
+                scopes = scopes,
+                scopeMode = appPrefs.scopeMode,
+                onCycleScopeMode = {
+                    val modes = ScopeMode.entries
+                    val nextMode = modes[(appPrefs.scopeMode.ordinal + 1) % modes.size]
+                    val nextPrefs = appPrefs.copy(scopeMode = nextMode)
+                    appPrefs = nextPrefs
+                    repo.saveAppPrefs(nextPrefs)
+                },
+                grade = grade,
+                onGradeChange = ::pushGradeEdit,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                onUndo = {
+                    if (undoStack.isNotEmpty()) {
+                        val prev = undoStack.last()
+                        redoStack = redoStack + grade
+                        undoStack = undoStack.dropLast(1)
+                        grade = prev
+                    }
+                },
+                onRedo = {
+                    if (redoStack.isNotEmpty()) {
+                        val nxt = redoStack.last()
+                        undoStack = undoStack + grade
+                        redoStack = redoStack.dropLast(1)
+                        grade = nxt
+                    }
+                },
+                onResetAll = { pushGradeEdit(ColorGradeParams()) },
+                luts = availableLuts,
+                presets = presets,
+                keepColorSpaceOnPresets = appPrefs.keepColorSpaceOnPresets,
+                onToggleKeepColorSpaceOnPresets = {
+                    val nextPrefs = appPrefs.copy(keepColorSpaceOnPresets = !appPrefs.keepColorSpaceOnPresets)
+                    appPrefs = nextPrefs
+                    repo.saveAppPrefs(nextPrefs)
+                },
+                onSavePreset = { name ->
+                    scope.launch {
+                        withContext(Dispatchers.IO) { repo.saveCustomPreset(name, grade) }
+                        presets = withContext(Dispatchers.IO) { repo.loadPresets() }
+                        statusMessage = "Preset saved: $name"
+                    }
+                },
+                onApplyPreset = { preset ->
+                    val next = if (appPrefs.keepColorSpaceOnPresets) {
+                        preset.grade.copy(cst = grade.cst)
+                    } else preset.grade
+                    pushGradeEdit(next)
+                    statusMessage = "Applied ${preset.name}"
+                },
+                onDeletePreset = { preset ->
+                    scope.launch {
+                        withContext(Dispatchers.IO) { repo.deletePreset(preset.id) }
+                        presets = withContext(Dispatchers.IO) { repo.loadPresets() }
+                    }
+                },
+                onImportLut = { lutOrMediaPicker.launch(arrayOf("*/*")) },
+                onExportCube = { cubeSize ->
+                    scope.launch {
+                        statusMessage = "Baking ${cubeSize}³ 3D LUT..."
+                        val baked = withContext(Dispatchers.Default) {
+                            val title = "${activeProject?.name ?: "SeeLUT"}_${cubeSize}"
+                            NativeColorBridge.bakeToLut3D(grade, selectedLut1, cubeSize, title, selectedLut2)
                         }
-                    )
-
-                    1 -> PhotoEditorScreen(
-                        previewBitmap = renderedPreviewBitmap ?: sourcePreviewBitmap,
-                        histogram = histogram,
-                        grade = grade,
-                        onGradeChange = { grade = it },
-                        onResetAll = {
-                            grade = ColorGradeParams()
-                            statusMessage = "Parameter foto direset"
-                        },
-                        onSaveProject = {
-                            scope.launch {
-                                val saved = SavedProject(
-                                    id = activeProjectId,
-                                    name = activeProjectName,
-                                    photoUriString = activePhotoUri?.toString(),
-                                    updatedAtMillis = System.currentTimeMillis(),
-                                    grade = grade
-                                )
-                                val updated = withContext(Dispatchers.IO) {
-                                    repo.saveProject(saved)
-                                    repo.loadProjects()
-                                }
-                                projects = updated
-                                statusMessage = "Proyek disimpan"
-                            }
-                        },
-                        onExportImage = { format ->
-                            scope.launch {
-                                statusMessage = "Merender resolusi penuh..."
-                                val res = withContext(Dispatchers.Default) {
-                                    val fullSrc = MediaExporter.loadOrientedBitmap(
-                                        context,
-                                        activePhotoUri,
-                                        R.drawable.sample_scene,
-                                        maxDim = 0
-                                    )
-                                    val gradedFull = renderer.renderSync(fullSrc, grade, selectedLut, -1f, false)
-                                    MediaExporter.saveImageToGallery(context, gradedFull, format, "SeeLUT")
-                                }
-                                statusMessage = res.fold(
-                                    onSuccess = { "Tersimpan: $it" },
-                                    onFailure = { "Export gagal: ${it.message}" }
-                                )
-                            }
-                        },
-                        showHistogram = showHistogram,
-                        onToggleHistogram = { showHistogram = !showHistogram },
-                        splitEnabled = splitEnabled,
-                        splitPosition = splitPosition,
-                        onToggleSplit = { splitEnabled = !splitEnabled },
-                        onSplitPositionChange = { splitPosition = it },
-                        onPickPhoto = {
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
-                        glassConfig = effectiveGlass,
-                        colorAccurateMode = colorAccurateMode,
-                        reduceMotion = reduceMotion,
-                        exportMessage = statusMessage
-                    )
-
-                    2 -> VideoEditorScreen(
-                        previewBitmap = renderedVideoFrame ?: videoSourceFrame ?: sourcePreviewBitmap,
-                        histogram = videoHistogram,
-                        videoDurationMs = videoMeta.durationMs,
-                        positionMs = videoPositionMs,
-                        isPlaying = isVideoPlaying,
-                        onTogglePlay = { isVideoPlaying = !isVideoPlaying },
-                        onSeekMs = { pos ->
-                            isVideoPlaying = false
-                            videoPositionMs = pos.coerceIn(0L, videoMeta.durationMs)
-                        },
-                        onPickVideo = {
-                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                        },
-                        onUseSampleVideo = {
-                            activeVideoUri = null
-                            videoPositionMs = 0L
-                            isVideoPlaying = false
-                            videoStatusMessage = "Menggunakan klip sampel"
-                        },
-                        grade = grade,
-                        onGradeChange = { grade = it },
-                        luts = availableLuts,
-                        selectedLut = selectedLut,
-                        onSelectLut = { lut ->
-                            grade = grade.copy(lutId = lut?.id, lutName = lut?.title)
-                        },
-                        onResetAll = {
-                            grade = ColorGradeParams()
-                            videoStatusMessage = "Parameter video direset"
-                        },
-                        onExportVideo = {
-                            if (videoExportProgress != null) return@VideoEditorScreen
-                            isVideoPlaying = false
-                            scope.launch {
-                                videoExportProgress = 0f
-                                videoStatusMessage = null
-                                val res = withContext(Dispatchers.Default) {
-                                    VideoEngine.exportGradedMp4(
-                                        context = context,
-                                        uri = activeVideoUri,
-                                        renderer = renderer,
-                                        params = grade,
-                                        lut = selectedLut,
-                                        onProgress = { p -> videoExportProgress = p }
-                                    )
-                                }
-                                videoExportProgress = null
-                                videoStatusMessage = res.fold(
-                                    onSuccess = { "Video tersimpan: $it" },
-                                    onFailure = { "Export video gagal: ${it.message}" }
-                                )
-                            }
-                        },
-                        exportProgress = videoExportProgress,
-                        statusMessage = videoStatusMessage,
-                        showHistogram = showHistogram,
-                        onToggleHistogram = { showHistogram = !showHistogram },
-                        splitEnabled = splitEnabled,
-                        splitPosition = splitPosition,
-                        onToggleSplit = { splitEnabled = !splitEnabled },
-                        onSplitPositionChange = { splitPosition = it },
-                        onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
-                        glassConfig = effectiveGlass,
-                        colorAccurateMode = colorAccurateMode,
-                        reduceMotion = reduceMotion
-                    )
-
-                    3 -> ColorLutScreen(
-                        previewBitmap = renderedPreviewBitmap ?: sourcePreviewBitmap,
-                        histogram = histogram,
-                        grade = grade,
-                        luts = availableLuts,
-                        selectedLut = selectedLut,
-                        onSelectLut = { lut ->
-                            grade = grade.copy(lutId = lut?.id, lutName = lut?.title)
-                        },
-                        onLutIntensityChange = { grade = grade.copy(lutIntensity = it) },
-                        onMaskCenterChange = { cx, cy ->
-                            grade = grade.copy(mask = grade.mask.copy(centerX = cx, centerY = cy))
-                        },
-                        onImportLutClick = { lutImporter.launch(arrayOf("*/*")) },
-                        onExportCubeLut = { cubeSize ->
-                            scope.launch {
-                                statusMessage = "Membuat LUT ${cubeSize}³..."
-                                val baked = withContext(Dispatchers.Default) {
-                                    NativeColorBridge.bakeToLut3D(
-                                        params = grade,
-                                        baseLut = selectedLut,
-                                        outSize = cubeSize,
-                                        title = "${activeProjectName}_SeeLUT"
-                                    )
-                                }
-                                pendingBakedCube = baked
-                                cubeSaver.launch("seelut_grade_${cubeSize}.cube")
-                            }
-                        },
-                        showHistogram = showHistogram,
-                        onToggleHistogram = { showHistogram = !showHistogram },
-                        splitEnabled = splitEnabled,
-                        splitPosition = splitPosition,
-                        onToggleSplit = { splitEnabled = !splitEnabled },
-                        onSplitPositionChange = { splitPosition = it },
-                        onPickPhoto = {
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
-                        glassConfig = effectiveGlass,
-                        colorAccurateMode = colorAccurateMode,
-                        reduceMotion = reduceMotion,
-                        statusMessage = statusMessage
-                    )
-
-                    4 -> GlassSettingsScreen(
-                        glassConfig = glassConfig,
-                        colorAccurateMode = colorAccurateMode,
-                        reduceMotion = reduceMotion,
-                        onConfigChange = { next ->
-                            glassConfig = next
-                            repo.saveGlassConfig(next)
-                        },
-                        onReset = {
-                            glassConfig = GlassConfig.Clear
-                            repo.saveGlassConfig(GlassConfig.Clear)
+                        withContext(Dispatchers.IO) { repo.saveCustomLut(baked) }
+                        availableLuts = (BuiltInLuts.all + repo.loadCustomLuts()).distinctBy { it.id }
+                        pendingBakedCube = baked
+                        cubeSaver.launch("${baked.title.replace(" ", "_")}.cube")
+                    }
+                },
+                onExportImage = { fmt ->
+                    scope.launch {
+                        statusMessage = "Rendering full resolution..."
+                        val res = withContext(Dispatchers.Default) {
+                            val full = MediaExporter.loadOrientedBitmap(context, activeUri, R.drawable.sample_scene, maxDim = 0)
+                            val graded = renderer.renderSync(full, grade, selectedLut1, -1f, false, selectedLut2)
+                            MediaExporter.saveImageToGallery(context, graded, fmt, "SeeLUT")
                         }
-                    )
-                }
-            }
-
-            // Floating Liquid Glass capsule tab bar as sibling outside tabBarBackdrop
-            LiquidGlassTabBar(
-                tabs = tabs,
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-                backdrop = tabBarBackdrop,
-                config = effectiveGlass,
+                        statusMessage = res.fold(
+                            onSuccess = { "Saved to Pictures: $it" },
+                            onFailure = { "Export error: ${it.message}" }
+                        )
+                    }
+                },
+                onExportVideo = {
+                    if (exportProgress != null) return@EditorScreen
+                    isVideoPlaying = false
+                    scope.launch {
+                        exportProgress = 0f
+                        val res = withContext(Dispatchers.Default) {
+                            VideoEngine.exportGradedMp4(
+                                context = context,
+                                uri = activeUri,
+                                renderer = renderer,
+                                params = grade,
+                                lut = selectedLut1,
+                                lut2 = selectedLut2,
+                                onProgress = { p -> exportProgress = p }
+                            )
+                        }
+                        exportProgress = null
+                        statusMessage = res.fold(
+                            onSuccess = { "Video saved: $it" },
+                            onFailure = { "Export failed: ${it.message}" }
+                        )
+                    }
+                },
+                onExportVideoStill = {
+                    scope.launch {
+                        val srcFrame = sourceMediaBitmap ?: return@launch
+                        val res = withContext(Dispatchers.Default) {
+                            val graded = renderer.renderSync(srcFrame, grade, selectedLut1, -1f, false, selectedLut2, timeSec = videoPositionMs / 1000f)
+                            MediaExporter.saveImageToGallery(context, graded, ExportImageFormat.PNG, "SeeLUT")
+                        }
+                        statusMessage = res.fold(
+                            onSuccess = { "Saved frame still: $it" },
+                            onFailure = { "Still save error: ${it.message}" }
+                        )
+                    }
+                },
+                exportProgress = exportProgress,
+                splitEnabled = splitEnabled,
+                splitAxis = appPrefs.splitAxis,
+                splitPosition = splitPosition,
+                onToggleSplit = { splitEnabled = !splitEnabled },
+                onSplitAxisChange = { axis ->
+                    val nextPrefs = appPrefs.copy(splitAxis = axis)
+                    appPrefs = nextPrefs
+                    repo.saveAppPrefs(nextPrefs)
+                    if (!splitEnabled) splitEnabled = true
+                },
+                onSplitPositionChange = { splitPosition = it },
+                videoDurationMs = videoMeta.durationMs,
+                videoPositionMs = videoPositionMs,
+                isPlaying = isVideoPlaying,
+                isMuted = isVideoMuted,
+                onTogglePlay = { isVideoPlaying = !isVideoPlaying },
+                onSeekMs = { ms ->
+                    isVideoPlaying = false
+                    videoPositionMs = ms.coerceIn(0L, videoMeta.durationMs)
+                },
+                onToggleMute = { isVideoMuted = !isVideoMuted },
+                onBack = ::closeEditorAndSave,
+                onChangeMedia = {
+                    replacingMediaInEditor = true
+                    if (isActiveVideo) videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    else imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onOpenSettings = { showSettingsModal = true },
+                showMaskOverlayTint = showMaskOverlayTint,
+                onToggleMaskOverlayTint = { showMaskOverlayTint = !showMaskOverlayTint },
+                statusMessage = statusMessage,
+                showTour = showInteractiveTour,
+                onDismissTour = { showInteractiveTour = false },
+                glassConfig = effectiveGlass,
                 colorAccurateMode = colorAccurateMode,
+                reduceMotion = reduceMotion
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Content box wrapped in rootBackdrop; bottom floating morph pill sits outside as sibling!
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .layerBackdrop(rootBackdrop)
+                ) {
+                    AnimatedContent(
+                        targetState = rootTab,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "rootTabs"
+                    ) { tab ->
+                        when (tab) {
+                            0 -> ProjectsScreen(
+                                projects = projects,
+                                sortOrder = sortOrder,
+                                onSortOrderChange = { sortOrder = it },
+                                batchEditMode = batchEditMode,
+                                selectedBatchIds = selectedBatchIds,
+                                onToggleBatchMode = { enabled ->
+                                    batchEditMode = enabled
+                                    if (!enabled) selectedBatchIds = emptySet()
+                                },
+                                onToggleSelectProject = { id ->
+                                    selectedBatchIds = if (id in selectedBatchIds) selectedBatchIds - id else selectedBatchIds + id
+                                },
+                                copiedGrade = copiedGrade,
+                                onBatchPasteGrade = {
+                                    val g = copiedGrade ?: return@ProjectsScreen
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            projects.filter { it.id in selectedBatchIds }.forEach {
+                                                repo.saveProject(it.copy(grade = g, updatedAtMillis = System.currentTimeMillis()))
+                                            }
+                                        }
+                                        projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+                                        batchEditMode = false
+                                        selectedBatchIds = emptySet()
+                                    }
+                                },
+                                onBatchDelete = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            selectedBatchIds.forEach { repo.deleteProject(it) }
+                                        }
+                                        projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+                                        selectedBatchIds = emptySet()
+                                        batchEditMode = false
+                                    }
+                                },
+                                availableLuts = availableLuts,
+                                onOpenProject = ::openProjectInEditor,
+                                onDuplicateProject = { proj ->
+                                    scope.launch {
+                                        val dup = proj.copy(
+                                            id = "dup_${UUID.randomUUID()}",
+                                            name = "${proj.name} Copy",
+                                            createdAtMillis = System.currentTimeMillis(),
+                                            updatedAtMillis = System.currentTimeMillis()
+                                        )
+                                        withContext(Dispatchers.IO) { repo.saveProject(dup) }
+                                        projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+                                    }
+                                },
+                                onCopyProjectGrade = { proj -> copiedGrade = proj.grade },
+                                onPasteProjectGrade = { proj ->
+                                    val g = copiedGrade ?: return@ProjectsScreen
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            repo.saveProject(proj.copy(grade = g, updatedAtMillis = System.currentTimeMillis()))
+                                        }
+                                        projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+                                    }
+                                },
+                                onRenameProject = { proj, newName ->
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { repo.saveProject(proj.copy(name = newName)) }
+                                        projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+                                    }
+                                },
+                                onDeleteProject = { proj ->
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { repo.deleteProject(proj.id) }
+                                        projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+                                    }
+                                },
+                                onPickImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                onPickVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                                onPickFiles = { lutOrMediaPicker.launch(arrayOf("*/*")) },
+                                onOpenSamplePhoto = {
+                                    val newProj = SavedProject("smp_img_${System.currentTimeMillis()}", "Sample Scene", null, isVideo = false)
+                                    openProjectInEditor(newProj)
+                                },
+                                onOpenSampleVideo = {
+                                    val newProj = SavedProject("smp_vid_${System.currentTimeMillis()}", "Sample Clip", null, isVideo = true, durationMs = 2000L)
+                                    openProjectInEditor(newProj)
+                                },
+                                onOpenSettings = { showSettingsModal = true },
+                                glassConfig = effectiveGlass,
+                                colorAccurateMode = colorAccurateMode,
+                                reduceMotion = reduceMotion
+                            )
+
+                            else -> LutsLibraryScreen(
+                                luts = availableLuts,
+                                selectedLutId = librarySelectedLutId,
+                                previewImageUriString = appPrefs.previewImageUriString,
+                                linkedFolders = linkedFolders,
+                                onSelectPreviewLut = { lut -> librarySelectedLutId = lut.id },
+                                onApplyLutToProject = { lut ->
+                                    val target = activeProject ?: projects.firstOrNull() ?: SavedProject(
+                                        id = "lut_edit_${System.currentTimeMillis()}",
+                                        name = lut.title,
+                                        photoUriString = appPrefs.previewImageUriString,
+                                        isVideo = false
+                                    )
+                                    val applied = target.copy(
+                                        grade = target.grade.copy(lutId = lut.id, lutName = lut.title, lutIntensity = 1f)
+                                    )
+                                    openProjectInEditor(applied)
+                                },
+                                onImportLutFile = { lutOrMediaPicker.launch(arrayOf("*/*")) },
+                                onDeleteCustomLut = { lut ->
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { repo.deleteCustomLut(lut.id) }
+                                        availableLuts = (BuiltInLuts.all + repo.loadCustomLuts()).distinctBy { it.id }
+                                    }
+                                },
+                                onLinkFolder = { folderTreePicker.launch(null) },
+                                onRemoveFolder = { folder ->
+                                    scope.launch {
+                                        linkedFolders = withContext(Dispatchers.IO) { repo.removeLinkedFolder(folder.uriString) }
+                                        availableLuts = (BuiltInLuts.all + repo.loadCustomLuts()).distinctBy { it.id }
+                                    }
+                                },
+                                onPickPreviewImage = { previewImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                onOpenSettings = { showSettingsModal = true },
+                                glassConfig = effectiveGlass,
+                                colorAccurateMode = colorAccurateMode,
+                                reduceMotion = reduceMotion
+                            )
+                        }
+                    }
+                }
+
+                // Floating Morphing Clear Liquid Glass 2-Tab Pill ([Projects | LUTs] matching PeekLUT & Video Ref)
+                LiquidGlassTabBar(
+                    tabs = tabs,
+                    selectedIndex = rootTab,
+                    onSelect = { rootTab = it },
+                    backdrop = rootBackdrop,
+                    config = effectiveGlass,
+                    colorAccurateMode = colorAccurateMode,
+                    reduceMotion = reduceMotion,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 46.dp, vertical = 14.dp)
+                        .fillMaxWidth()
+                )
+            }
+        }
+
+        if (showSettingsModal) {
+            SettingsModalDialog(
+                previewImageUriString = appPrefs.previewImageUriString,
+                onPickPreviewImage = { previewImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onResetPreviewImage = {
+                    val nextPrefs = appPrefs.copy(previewImageUriString = null)
+                    appPrefs = nextPrefs
+                    repo.saveAppPrefs(nextPrefs)
+                },
+                glassConfig = glassConfig,
+                onGlassConfigChange = { next ->
+                    glassConfig = next
+                    repo.saveGlassConfig(next)
+                },
+                colorAccurateMode = colorAccurateMode,
+                onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
                 reduceMotion = reduceMotion,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                onDeleteAllProjects = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { repo.deleteAllProjects() }
+                        projects = emptyList()
+                    }
+                },
+                onStartInteractiveTour = {
+                    showInteractiveTour = true
+                    if (!isEditorOpen) {
+                        val starter = projects.firstOrNull() ?: SavedProject("tour_sample", "Sample Scene", null)
+                        openProjectInEditor(starter)
+                    }
+                },
+                onDismiss = { showSettingsModal = false }
             )
         }
     }
@@ -560,8 +838,8 @@ private fun SeeLutRootApp() {
 
 private fun queryDisplayName(context: Context, uri: Uri): String? {
     return runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0) else null
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
         }
     }.getOrNull()
 }

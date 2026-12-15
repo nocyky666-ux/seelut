@@ -1,0 +1,111 @@
+package com.seelut.app.color
+
+import android.graphics.Bitmap
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+enum class ScopeMode(val label: String) {
+    HISTOGRAM("Histogram"),
+    PARADE("RGB Parade"),
+    WAVEFORM("Waveform"),
+    VECTORSCOPE("Vectorscope"),
+    HIDDEN("Off")
+}
+
+data class ScopesData(
+    val histLuma: FloatArray = FloatArray(64),
+    val histRed: FloatArray = FloatArray(64),
+    val histGreen: FloatArray = FloatArray(64),
+    val histBlue: FloatArray = FloatArray(64),
+    /** 48 columns x 32 height rows */
+    val waveLuma: FloatArray = FloatArray(48 * 32),
+    /** 24 columns x 32 height rows per RGB channel */
+    val paradeRed: FloatArray = FloatArray(24 * 32),
+    val paradeGreen: FloatArray = FloatArray(24 * 32),
+    val paradeBlue: FloatArray = FloatArray(24 * 32),
+    /** 48 x 48 Cb/Cr vectorscope density */
+    val vectorscope: FloatArray = FloatArray(48 * 48)
+)
+
+object ScopesComputer {
+
+    fun compute(bitmap: Bitmap): ScopesData {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return ScopesData()
+
+        val stepX = max(1, w / 96)
+        val stepY = max(1, h / 72)
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val lRaw = IntArray(64)
+        val rRaw = IntArray(64)
+        val gRaw = IntArray(64)
+        val bRaw = IntArray(64)
+
+        val waveRaw = IntArray(48 * 32)
+        val parRRaw = IntArray(24 * 32)
+        val parGRaw = IntArray(24 * 32)
+        val parBRaw = IntArray(24 * 32)
+        val vecRaw = IntArray(48 * 48)
+
+        for (y in 0 until h step stepY) {
+            val rowOff = y * w
+            for (x in 0 until w step stepX) {
+                val c = pixels[rowOff + x]
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                val yLuma = (0.2126f * r + 0.7152f * g + 0.0722f * b).roundToInt().coerceIn(0, 255)
+
+                lRaw[yLuma ushr 2]++
+                rRaw[r ushr 2]++
+                gRaw[g ushr 2]++
+                bRaw[b ushr 2]++
+
+                val col48 = ((x.toFloat() / w) * 48f).toInt().coerceIn(0, 47)
+                val row32 = (yLuma ushr 3).coerceIn(0, 31)
+                waveRaw[col48 * 32 + row32]++
+
+                val col24 = ((x.toFloat() / w) * 24f).toInt().coerceIn(0, 23)
+                parRRaw[col24 * 32 + (r ushr 3).coerceIn(0, 31)]++
+                parGRaw[col24 * 32 + (g ushr 3).coerceIn(0, 31)]++
+                parBRaw[col24 * 32 + (b ushr 3).coerceIn(0, 31)]++
+
+                // Rec.709 Cb & Cr in [-0.5, 0.5] mapped onto 48x48
+                val rf = r / 255f
+                val gf = g / 255f
+                val bf = b / 255f
+                val yf = 0.2126f * rf + 0.7152f * gf + 0.0722f * bf
+                val cb = (bf - yf) / 1.8556f
+                val cr = (rf - yf) / 1.5748f
+                val vx = ((cb + 0.5f) * 47f).roundToInt().coerceIn(0, 47)
+                val vy = ((0.5f - cr) * 47f).roundToInt().coerceIn(0, 47)
+                vecRaw[vy * 48 + vx]++
+            }
+        }
+
+        val maxHist = max(
+            1,
+            max(max(lRaw.max(), rRaw.max()), max(gRaw.max(), bRaw.max()))
+        ).toFloat()
+
+        return ScopesData(
+            histLuma = FloatArray(64) { lRaw[it] / maxHist },
+            histRed = FloatArray(64) { rRaw[it] / maxHist },
+            histGreen = FloatArray(64) { gRaw[it] / maxHist },
+            histBlue = FloatArray(64) { bRaw[it] / maxHist },
+            waveLuma = normalizeGrid(waveRaw),
+            paradeRed = normalizeGrid(parRRaw),
+            paradeGreen = normalizeGrid(parGRaw),
+            paradeBlue = normalizeGrid(parBRaw),
+            vectorscope = normalizeGrid(vecRaw)
+        )
+    }
+
+    private fun normalizeGrid(raw: IntArray): FloatArray {
+        val m = max(1, raw.max()).toFloat()
+        return FloatArray(raw.size) { (raw[it] / m * 2.4f).coerceIn(0f, 1f) }
+    }
+}
