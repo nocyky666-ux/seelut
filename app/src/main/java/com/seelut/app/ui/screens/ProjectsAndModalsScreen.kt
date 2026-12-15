@@ -83,8 +83,6 @@ fun ProjectsScreen(
     onPickImage: () -> Unit,
     onPickVideo: () -> Unit,
     onPickFiles: () -> Unit,
-    onOpenSamplePhoto: () -> Unit,
-    onOpenSampleVideo: () -> Unit,
     onOpenSettings: () -> Unit,
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean,
@@ -132,9 +130,9 @@ fun ProjectsScreen(
 
             if (sortedProjects.isEmpty()) {
                 EmptyProjectsPlaceholder(
-                    onAddMedia = { showAddMedia = true },
-                    onOpenSamplePhoto = onOpenSamplePhoto,
-                    onOpenSampleVideo = onOpenSampleVideo
+                    onPickVideo = onPickVideo,
+                    onPickImage = onPickImage,
+                    onPickFiles = onPickFiles
                 )
             } else {
                 // Asymmetric 2-column PeekLUT Masonry Grid (left & right staggered columns)
@@ -330,8 +328,6 @@ fun ProjectsScreen(
             onPickVideo = { showAddMedia = false; onPickVideo() },
             onPickImage = { showAddMedia = false; onPickImage() },
             onPickFiles = { showAddMedia = false; onPickFiles() },
-            onOpenSamplePhoto = { showAddMedia = false; onOpenSamplePhoto() },
-            onOpenSampleVideo = { showAddMedia = false; onOpenSampleVideo() },
             onDismiss = { showAddMedia = false },
             glassConfig = glassConfig,
             colorAccurateMode = colorAccurateMode
@@ -372,9 +368,9 @@ fun ProjectsScreen(
 
 @Composable
 private fun EmptyProjectsPlaceholder(
-    onAddMedia: () -> Unit,
-    onOpenSamplePhoto: () -> Unit,
-    onOpenSampleVideo: () -> Unit
+    onPickVideo: () -> Unit,
+    onPickImage: () -> Unit,
+    onPickFiles: () -> Unit
 ) {
     val palette = LocalSeeLutColors.current
     Column(
@@ -394,7 +390,7 @@ private fun EmptyProjectsPlaceholder(
         )
         BasicText("No Projects Yet", style = SeeLutType.Title.copy(color = Color.White))
         BasicText(
-            "Tap + to import photos/videos or start grading built-in sample media immediately.",
+            "Import your videos or photos from device storage to start grading with 3D LUTs, wheels, and masks.",
             style = SeeLutType.Body.copy(color = palette.labelSecondary),
             modifier = Modifier.padding(horizontal = 12.dp)
         )
@@ -403,23 +399,23 @@ private fun EmptyProjectsPlaceholder(
                 Modifier
                     .clip(Capsule())
                     .background(palette.accent)
-                    .clickable(onClick = onAddMedia)
-                    .padding(horizontal = 18.dp, vertical = 11.dp)
-            ) { BasicText("+ Add Media", style = SeeLutType.Callout.copy(color = Color.White, fontWeight = FontWeight.SemiBold)) }
+                    .clickable(onClick = onPickVideo)
+                    .padding(horizontal = 16.dp, vertical = 11.dp)
+            ) { BasicText("Import Video", style = SeeLutType.Callout.copy(color = Color.White, fontWeight = FontWeight.SemiBold)) }
             Box(
                 Modifier
                     .clip(Capsule())
-                    .background(Color.White.copy(alpha = 0.12f))
-                    .clickable(onClick = onOpenSamplePhoto)
-                    .padding(horizontal = 14.dp, vertical = 11.dp)
-            ) { BasicText("Sample Photo", style = SeeLutType.Callout.copy(color = Color.White)) }
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .clickable(onClick = onPickImage)
+                    .padding(horizontal = 16.dp, vertical = 11.dp)
+            ) { BasicText("Import Photo", style = SeeLutType.Callout.copy(color = Color.White, fontWeight = FontWeight.Medium)) }
             Box(
                 Modifier
                     .clip(Capsule())
-                    .background(Color.White.copy(alpha = 0.12f))
-                    .clickable(onClick = onOpenSampleVideo)
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .clickable(onClick = onPickFiles)
                     .padding(horizontal = 14.dp, vertical = 11.dp)
-            ) { BasicText("Sample Video", style = SeeLutType.Callout.copy(color = Color.White)) }
+            ) { BasicText("Files", style = SeeLutType.Callout.copy(color = Color.White)) }
         }
     }
 }
@@ -437,23 +433,28 @@ private fun ProjectMasonryTile(
     val context = LocalContext.current
     val palette = LocalSeeLutColors.current
     val uri = remember(project.photoUriString) { project.photoUriString?.let { Uri.parse(it) } }
-    var thumbBitmap by remember(project.id, project.photoUriString, project.grade) { mutableStateOf<Bitmap?>(null) }
+    val cacheKey = remember(project.id, project.photoUriString, project.updatedAtMillis, project.grade.hashCode()) {
+        "proj_${project.id}_${project.updatedAtMillis}_${project.grade.hashCode()}"
+    }
+    var thumbBitmap by remember(cacheKey) { mutableStateOf(ThumbnailCache.get(cacheKey)) }
 
-    LaunchedEffect(project.id, project.photoUriString, project.grade, availableLuts.size) {
-        thumbBitmap = withContext(Dispatchers.Default) {
+    LaunchedEffect(cacheKey, availableLuts.size) {
+        if (thumbBitmap != null) return@LaunchedEffect
+        val rendered = withContext(Dispatchers.Default) {
             val raw = if (project.isVideo) {
-                VideoEngine.extractFrame(context, uri, 0L, exact = false, maxDim = 340)
-                    ?: MediaExporter.loadOrientedBitmap(context, null, R.drawable.sample_scene, maxDim = 340)
+                VideoEngine.extractFrame(context, uri, 0L, exact = false, maxDim = 320)
             } else {
-                MediaExporter.loadOrientedBitmap(context, uri, R.drawable.sample_scene, maxDim = 340)
-            }
+                MediaExporter.loadUserBitmap(context, uri, maxDim = 320)
+            } ?: return@withContext null
             val lut1 = availableLuts.firstOrNull { it.id == project.grade.lutId }
             val lut2 = if (project.grade.lutStackEnabled) availableLuts.firstOrNull { it.id == project.grade.lut2Id } else null
             val out = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
             NativeColorBridge.gradeBitmap(raw, out, project.grade, lut1, lut2, includeMaskOverlay = false)
             if (raw !== out) raw.recycle()
+            ThumbnailCache.put(cacheKey, out)
             out
         }
+        thumbBitmap = rendered
     }
 
     val tileRatio = project.aspectRatio.coerceIn(0.62f, 1.85f)
@@ -471,13 +472,41 @@ private fun ProjectMasonryTile(
             )
             .clickable(onClick = onTap)
     ) {
-        thumbBitmap?.let { bmp ->
+        if (thumbBitmap != null) {
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = thumbBitmap!!.asImageBitmap(),
                 contentDescription = project.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Image(
+                    painter = painterResource(if (project.isVideo) R.drawable.ic_video else R.drawable.ic_photo),
+                    contentDescription = project.name,
+                    colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.28f)),
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+
+        if (project.isVideo) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_play),
+                    contentDescription = "Video Project",
+                    colorFilter = ColorFilter.tint(Color.White),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
 
         // Top-right Clear Liquid Glass '...' badge (or Batch Checkmark)
@@ -503,18 +532,26 @@ private fun ProjectMasonryTile(
             )
         }
 
-        // Bottom-left PeekLUT badge: MP4 / IMG
-        Box(
+        // Bottom-left distinct Video duration pill vs Photo IMG badge
+        Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(8.dp)
                 .clip(RoundedCornerShape(7.dp))
-                .background(Color.Black.copy(alpha = 0.56f))
-                .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(7.dp))
-                .padding(horizontal = 7.dp, vertical = 3.dp)
+                .background(if (project.isVideo) palette.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.62f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            val badgeLabel = if (project.isVideo) {
+                val sec = (project.durationMs / 1000L).coerceAtLeast(0L)
+                "VIDEO ${sec / 60L}:${String.format(Locale.US, "%02d", sec % 60L)}"
+            } else {
+                "PHOTO"
+            }
             BasicText(
-                text = if (project.isVideo) "MP4" else "IMG",
+                text = badgeLabel,
                 style = androidx.compose.ui.text.TextStyle(
                     color = Color.White,
                     fontSize = 10.sp,
@@ -532,8 +569,6 @@ private fun AddMediaModalDialog(
     onPickVideo: () -> Unit,
     onPickImage: () -> Unit,
     onPickFiles: () -> Unit,
-    onOpenSamplePhoto: () -> Unit,
-    onOpenSampleVideo: () -> Unit,
     onDismiss: () -> Unit,
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean
@@ -623,26 +658,6 @@ private fun AddMediaModalDialog(
                     LiquidGlassSwitch(checked = batchEditEnabled, onCheckedChange = onToggleBatchEdit)
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(Capsule())
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable(onClick = onOpenSamplePhoto)
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) { BasicText("Try Sample Photo", style = SeeLutType.Caption.copy(color = Color.White)) }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(Capsule())
-                            .background(Color.White.copy(alpha = 0.10f))
-                            .clickable(onClick = onOpenSampleVideo)
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) { BasicText("Try Sample Video", style = SeeLutType.Caption.copy(color = Color.White)) }
-                }
             }
         }
     }
@@ -747,12 +762,11 @@ fun SettingsModalDialog(
     var previewThumb by remember(previewImageUriString) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(previewImageUriString) {
         previewThumb = withContext(Dispatchers.IO) {
-            MediaExporter.loadOrientedBitmap(
+            MediaExporter.loadUserBitmap(
                 context,
                 previewImageUriString?.let { Uri.parse(it) },
-                R.drawable.sample_scene,
                 maxDim = 220
-            )
+            ) ?: MediaExporter.createCalibrationChartBitmap(220, 150)
         }
     }
 

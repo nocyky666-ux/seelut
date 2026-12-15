@@ -220,8 +220,24 @@ fun PeekLutCurvesPanel(
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable {
-                                val next = (activePoints + CurvePoint(0.5f, 0.5f)).sortedBy { it.x }
-                                onGradeChange(grade.withCurve(channel, next))
+                                if (activePoints.size >= 2) {
+                                    var bestSeg = 0
+                                    var bestGap = 0f
+                                    for (i in 0 until activePoints.lastIndex) {
+                                        val gap = activePoints[i + 1].x - activePoints[i].x
+                                        if (gap > bestGap) {
+                                            bestGap = gap
+                                            bestSeg = i
+                                        }
+                                    }
+                                    if (bestGap > 0.04f) {
+                                        val mx = (activePoints[bestSeg].x + activePoints[bestSeg + 1].x) * 0.5f
+                                        val my = (activePoints[bestSeg].y + activePoints[bestSeg + 1].y) * 0.5f
+                                        val next = (activePoints + CurvePoint(mx, my)).sortedBy { it.x }
+                                        onGradeChange(grade.withCurve(channel, next))
+                                        selectedPtIdx = next.indexOfFirst { kotlin.math.abs(it.x - mx) < 1e-4f }.coerceAtLeast(0)
+                                    }
+                                }
                             }
                             .padding(horizontal = 6.dp)
                     )

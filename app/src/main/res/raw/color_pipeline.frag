@@ -1,16 +1,22 @@
-#version 300 es
+// Header (#version + optional OES extension) injected by shader loader
 precision highp float;
 precision highp sampler3D;
 
-in vec2 vTexCoord;
+in vec2 vStageUv;   // Always (0,0)=top-left .. (1,1)=bottom-right
 out vec4 fragColor;
 
+#ifdef USE_OES_VIDEO
+uniform samplerExternalOES uSourceTex;
+#else
 uniform sampler2D uSourceTex;
+#endif
+
 uniform sampler2D uCurveTex;    // 256x2 RGBA8: y=0.25 RGBM, y=0.75 HueVsHue/Sat/Lum + LumVsSat
 uniform sampler3D uLutTex;
 uniform sampler3D uLut2Tex;
 uniform sampler2D uDrawMaskTex; // 128x128 RGBA8 red channel = draw brush mask weight
 
+uniform mat4 uTexMatrix;        // Transforms vStageUv -> sampler texture coords
 uniform vec2 uTexelSize;
 uniform float uTimeSec;
 
@@ -45,23 +51,27 @@ uniform float uSplitPos;    // <0 = off
 uniform int uSplitAxis;     // 0 = vertical (left=before), 1 = horizontal (top=before)
 
 uniform vec3 uHslShifts[8];
-uniform int uHasHsl;
 
 uniform float uExtra[130];
-uniform float uEffects[28]; // grain(3), halation(4), diffusion(2), bloom(4), weave(2), frame(2), crt(3), ca(1), dist(1), vig(3), details(3)
-uniform float uCrop[8];     // left, top, right, bottom, straightenRad, rotate90, flipH, flipV
+uniform float uEffects[28];
+uniform float uCrop[8];
 
 // Multi-layer Masks (max 4 active layers)
 uniform int uMaskCount;
 uniform int uMaskOverlay;
-uniform vec4 uMaskMeta[4];      // x=type(0..5), y=feather, z=invert, w=opacity
-uniform vec4 uMaskGeo[4];       // x=cx, y=cy, z=rx, w=ry
-uniform vec4 uMaskAngle[4];     // x=angleRad, y=aspect, z=unused, w=unused
-uniform vec4 uMaskQual[4];      // x=hueCenter, y=hueWidth, z=satMin, w=satMax
-uniform vec4 uMaskQual2[4];     // x=lumMin, y=lumMax, z=softness, w=unused
-uniform vec4 uMaskLocalA[4];    // exposure, contrast, highlights, shadows
-uniform vec4 uMaskLocalB[4];    // temperature, tint, saturation, hasLocalFlag
-uniform vec4 uMaskLocalC[4];    // wheelR, wheelG, wheelB, unused
+uniform vec4 uMaskMeta[4];
+uniform vec4 uMaskGeo[4];
+uniform vec4 uMaskAngle[4];
+uniform vec4 uMaskQual[4];
+uniform vec4 uMaskQual2[4];
+uniform vec4 uMaskLocalA[4];
+uniform vec4 uMaskLocalB[4];
+uniform vec4 uMaskLocalC[4];
+
+vec4 sampleSource(vec2 stageUv) {
+    vec2 tx = (uTexMatrix * vec4(clamp(stageUv, 0.0, 1.0), 0.0, 1.0)).xy;
+    return texture(uSourceTex, tx);
+}
 
 float rec709Luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -232,7 +242,6 @@ vec2 transformSampleUv(vec2 uv, out bool outOfBounds) {
     outOfBounds = false;
     vec2 p = uv;
 
-    // Gate Weave offset
     float weave = uEffects[13];
     if (weave > 1e-4) {
         float t = uTimeSec * (3.0 + uEffects[14] * 14.0);
@@ -240,20 +249,15 @@ vec2 transformSampleUv(vec2 uv, out bool outOfBounds) {
         p.y += cos(t * 2.3) * weave * 0.008;
     }
 
-    // Crop rect mapping [left, top, right, bottom]
     p = vec2(mix(uCrop[0], uCrop[2], p.x), mix(uCrop[1], uCrop[3], p.y));
-
-    // Flip H/V
     if (uCrop[6] > 0.5) p.x = 1.0 - p.x;
     if (uCrop[7] > 0.5) p.y = 1.0 - p.y;
 
-    // Rotate 90deg steps (0..3)
     int r90 = int(uCrop[5] + 0.5) % 4;
     if (r90 == 1) p = vec2(p.y, 1.0 - p.x);
     else if (r90 == 2) p = vec2(1.0 - p.x, 1.0 - p.y);
     else if (r90 == 3) p = vec2(1.0 - p.y, p.x);
 
-    // Straighten angle around center
     float ang = uCrop[4];
     if (abs(ang) > 1e-4) {
         vec2 c = p - 0.5;
@@ -262,7 +266,6 @@ vec2 transformSampleUv(vec2 uv, out bool outOfBounds) {
         p = vec2(c.x * ca + c.y * sa, -c.x * sa + c.y * ca) / scale + 0.5;
     }
 
-    // Lens distortion + CRT curvature
     float kDist = uEffects[21] * 0.35 + uEffects[17] * uEffects[19] * 0.16;
     if (abs(kDist) > 1e-4) {
         vec2 d = (p - 0.5) * 2.0;
@@ -356,13 +359,12 @@ vec3 applyLocalMaskGrade(vec3 c, int idx) {
 }
 
 void main() {
-    // Cinematic Frame / Letterbox check before everything
     int frameMode = int(uEffects[15] + 0.5);
     float aspect = (uTexelSize.y > 0.0) ? (uTexelSize.y / max(uTexelSize.x, 1e-6)) : 1.0;
     if (frameMode > 0) {
         float border = uEffects[16];
         if (frameMode == 5) {
-            if (vTexCoord.x < border || vTexCoord.x > 1.0 - border || vTexCoord.y < border * aspect || vTexCoord.y > 1.0 - border * aspect) {
+            if (vStageUv.x < border || vStageUv.x > 1.0 - border || vStageUv.y < border * aspect || vStageUv.y > 1.0 - border * aspect) {
                 fragColor = vec4(0.95, 0.94, 0.92, 1.0);
                 return;
             }
@@ -373,13 +375,13 @@ void main() {
             else if (frameMode == 4) targetRatio = 1.0;
             if (aspect < targetRatio) {
                 float bar = 0.5 * (1.0 - aspect / targetRatio);
-                if (vTexCoord.y < bar || vTexCoord.y > 1.0 - bar) {
+                if (vStageUv.y < bar || vStageUv.y > 1.0 - bar) {
                     fragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
                 }
             } else {
                 float bar = 0.5 * (1.0 - targetRatio / aspect);
-                if (vTexCoord.x < bar || vTexCoord.x > 1.0 - bar) {
+                if (vStageUv.x < bar || vStageUv.x > 1.0 - bar) {
                     fragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
                 }
@@ -388,42 +390,39 @@ void main() {
     }
 
     bool oob = false;
-    vec2 sampleUv = transformSampleUv(vTexCoord, oob);
+    vec2 sampleUv = transformSampleUv(vStageUv, oob);
     if (oob) {
         fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
-    vec4 src = texture(uSourceTex, sampleUv);
+    vec4 src = sampleSource(sampleUv);
 
-    // Chromatic Aberration (sampling shifted R/B)
     float ca = uEffects[20];
     if (ca > 1e-4) {
         vec2 dir = (sampleUv - 0.5) * ca * 0.015;
-        src.r = texture(uSourceTex, clamp(sampleUv + dir, 0.0, 1.0)).r;
-        src.b = texture(uSourceTex, clamp(sampleUv - dir, 0.0, 1.0)).b;
+        src.r = sampleSource(sampleUv + dir).r;
+        src.b = sampleSource(sampleUv - dir).b;
     }
 
-    // Split Compare Before branch
     if (uSplitPos >= 0.0) {
-        bool isBefore = (uSplitAxis == 0) ? (vTexCoord.x < uSplitPos) : (vTexCoord.y < uSplitPos);
+        bool isBefore = (uSplitAxis == 0) ? (vStageUv.x < uSplitPos) : (vStageUv.y < uSplitPos);
         if (isBefore) {
-            fragColor = src;
+            fragColor = vec4(clamp(src.rgb, 0.0, 1.0), 1.0);
             return;
         }
     }
 
     vec3 baseCol = clamp(src.rgb, 0.0, 1.0);
 
-    // Spatial Details: Noise Reduction, Clarity, Sharpening
     float sharpenAmt = uEffects[25];
     float clarityAmt = uEffects[26];
     float denoiseAmt = uEffects[27];
     if (sharpenAmt > 1e-4 || clarityAmt != 0.0 || denoiseAmt > 1e-4) {
-        vec3 n1 = texture(uSourceTex, clamp(sampleUv + vec2(uTexelSize.x, 0.0), 0.0, 1.0)).rgb;
-        vec3 n2 = texture(uSourceTex, clamp(sampleUv - vec2(uTexelSize.x, 0.0), 0.0, 1.0)).rgb;
-        vec3 n3 = texture(uSourceTex, clamp(sampleUv + vec2(0.0, uTexelSize.y), 0.0, 1.0)).rgb;
-        vec3 n4 = texture(uSourceTex, clamp(sampleUv - vec2(0.0, uTexelSize.y), 0.0, 1.0)).rgb;
+        vec3 n1 = sampleSource(sampleUv + vec2(uTexelSize.x, 0.0)).rgb;
+        vec3 n2 = sampleSource(sampleUv - vec2(uTexelSize.x, 0.0)).rgb;
+        vec3 n3 = sampleSource(sampleUv + vec2(0.0, uTexelSize.y)).rgb;
+        vec3 n4 = sampleSource(sampleUv - vec2(0.0, uTexelSize.y)).rgb;
         vec3 avg = 0.25 * (n1 + n2 + n3 + n4);
         if (denoiseAmt > 1e-4) {
             float edge = 1.0 - smoothstep(0.02, 0.14, length(baseCol - avg));
@@ -433,10 +432,10 @@ void main() {
             baseCol = clamp(baseCol + (baseCol - avg) * sharpenAmt * 1.45, 0.0, 1.0);
         }
         if (clarityAmt != 0.0) {
-            vec3 b1 = texture(uSourceTex, clamp(sampleUv + vec2(uTexelSize.x * 4.0, 0.0), 0.0, 1.0)).rgb;
-            vec3 b2 = texture(uSourceTex, clamp(sampleUv - vec2(uTexelSize.x * 4.0, 0.0), 0.0, 1.0)).rgb;
-            vec3 b3 = texture(uSourceTex, clamp(sampleUv + vec2(0.0, uTexelSize.y * 4.0), 0.0, 1.0)).rgb;
-            vec3 b4 = texture(uSourceTex, clamp(sampleUv - vec2(0.0, uTexelSize.y * 4.0), 0.0, 1.0)).rgb;
+            vec3 b1 = sampleSource(sampleUv + vec2(uTexelSize.x * 4.0, 0.0)).rgb;
+            vec3 b2 = sampleSource(sampleUv - vec2(uTexelSize.x * 4.0, 0.0)).rgb;
+            vec3 b3 = sampleSource(sampleUv + vec2(0.0, uTexelSize.y * 4.0)).rgb;
+            vec3 b4 = sampleSource(sampleUv - vec2(0.0, uTexelSize.y * 4.0)).rgb;
             vec3 blurBroad = 0.25 * (b1 + b2 + b3 + b4);
             float l = rec709Luma(baseCol);
             float midW = 1.0 - abs(l - 0.5) * 1.8;
@@ -487,7 +486,6 @@ void main() {
         col = lift + col * (1.0 - lift);
     }
 
-    // Color Wheels + Lum Mix
     if (uHasWheels != 0) {
         vec3 dGain = lumMixDelta(uWheelGain);
         col = clamp(col * max(vec3(0.05), vec3(1.0) + dGain * 0.65), 0.0, 1.0);
@@ -499,7 +497,6 @@ void main() {
         col = clamp(col + dOff * 0.25, 0.0, 1.0);
     }
 
-    // Tone Wheels
     {
         float y = rec709Luma(col);
         float lowE = clamp(uExtra[16], 0.05, 0.70);
@@ -513,7 +510,6 @@ void main() {
         col = clamp(col + (twSh * wSh + twMid * wMid + twHi * wHi) * 0.25, 0.0, 1.0);
     }
 
-    // Color Grade Zones
     {
         float y = rec709Luma(col);
         float overlap = 0.15 + uExtra[38] * 0.35;
@@ -528,7 +524,6 @@ void main() {
         col = clamp(col + d * 0.24, 0.0, 1.0);
     }
 
-    // Color Ranges
     if (uExtra[39] != 0.0 || uExtra[40] != 0.0 || uExtra[41] != 0.0 || uExtra[42] != 0.0 || uExtra[43] != 0.0) {
         float y = rec709Luma(col);
         float piv = clamp(0.5 + uExtra[44] * 0.25, 0.2, 0.8);
@@ -542,7 +537,6 @@ void main() {
         col = clamp(vec3(ny) + (col - vec3(ny)) * sMul, 0.0, 1.0);
     }
 
-    // Channel Mixer
     if (uExtra[57] > 0.5) {
         float wR = uExtra[45], wG = uExtra[46], wB = uExtra[47];
         float sum = wR + wG + wB;
@@ -561,7 +555,6 @@ void main() {
         col = clamp(nr, 0.0, 1.0);
     }
 
-    // Color Separation
     if (uExtra[59] != 0.0 || uExtra[60] != 0.0 || uExtra[61] != 0.0) {
         col = clamp(vec3(
             col.r + uExtra[59] * 0.25 * (col.r - 0.5 * (col.g + col.b)),
@@ -579,7 +572,6 @@ void main() {
         col = clamp(vec3(luma) + (col - vec3(luma)) * satFactor, 0.0, 1.0);
     }
 
-    // HSL + Color Luminance + Tetra + Foliage + Secondary Hue/Lum Curves (Row 1 of uCurveTex: y = 0.75)
     {
         vec3 hsl = rgbToHsl(col);
         vec4 secSampleH = texture(uCurveTex, vec2((0.5 + hsl.x * 255.0) / 256.0, 0.75));
@@ -617,7 +609,6 @@ void main() {
         col = hslToRgb(hsl);
     }
 
-    // Film Look + Film Emulation Stack
     if (uExtra[71] > 1e-4) {
         int stock = int(uExtra[72] + 0.5);
         int prt = int(uExtra[73] + 0.5);
@@ -731,7 +722,6 @@ void main() {
         col = clamp(con - uExtra[127] * 0.12 * smoothstep(0.65, 1.0, con), 0.0, 1.0);
     }
 
-    // Custom Curves (Row 0 of uCurveTex: y = 0.25)
     col.r = texture(uCurveTex, vec2((0.5 + col.r * 255.0) / 256.0, 0.25)).r;
     col.g = texture(uCurveTex, vec2((0.5 + col.g * 255.0) / 256.0, 0.25)).g;
     col.b = texture(uCurveTex, vec2((0.5 + col.b * 255.0) / 256.0, 0.25)).b;
@@ -739,7 +729,6 @@ void main() {
     col.g = texture(uCurveTex, vec2((0.5 + col.g * 255.0) / 256.0, 0.25)).a;
     col.b = texture(uCurveTex, vec2((0.5 + col.b * 255.0) / 256.0, 0.25)).a;
 
-    // Dual Stacked 3D LUTs
     if (uHasLut != 0 && uLutSize >= 2 && uLutIntensity > 0.0) {
         vec3 lc = (vec3(0.5) + clamp(col, 0.0, 1.0) * float(uLutSize - 1)) / float(uLutSize);
         col = clamp(mix(col, texture(uLutTex, lc).rgb, clamp(uLutIntensity, 0.0, 1.0)), 0.0, 1.0);
@@ -749,17 +738,16 @@ void main() {
         col = clamp(mix(col, texture(uLut2Tex, lc2).rgb, clamp(uLut2Intensity, 0.0, 1.0)), 0.0, 1.0);
     }
 
-    // Optical FX: Halation, Diffusion, Bloom
     float halAmt = uEffects[3];
     float diffAmt = uEffects[7];
     float bloomAmt = uEffects[9];
     if (halAmt > 1e-4 || diffAmt > 1e-4 || bloomAmt > 1e-4) {
         float spread = 2.0 + max(uEffects[5], max(uEffects[8], uEffects[11])) * 8.0;
         vec2 o = uTexelSize * spread;
-        vec3 g1 = texture(uSourceTex, clamp(sampleUv + vec2(o.x, o.y), 0.0, 1.0)).rgb;
-        vec3 g2 = texture(uSourceTex, clamp(sampleUv + vec2(-o.x, o.y), 0.0, 1.0)).rgb;
-        vec3 g3 = texture(uSourceTex, clamp(sampleUv + vec2(o.x, -o.y), 0.0, 1.0)).rgb;
-        vec3 g4 = texture(uSourceTex, clamp(sampleUv + vec2(-o.x, -o.y), 0.0, 1.0)).rgb;
+        vec3 g1 = sampleSource(sampleUv + vec2(o.x, o.y)).rgb;
+        vec3 g2 = sampleSource(sampleUv + vec2(-o.x, o.y)).rgb;
+        vec3 g3 = sampleSource(sampleUv + vec2(o.x, -o.y)).rgb;
+        vec3 g4 = sampleSource(sampleUv + vec2(-o.x, -o.y)).rgb;
         vec3 glowAvg = 0.25 * (g1 + g2 + g3 + g4);
         float gl = rec709Luma(glowAvg);
         if (halAmt > 1e-4) {
@@ -777,7 +765,6 @@ void main() {
         col = clamp(col, 0.0, 1.0);
     }
 
-    // Film Grain
     if (uEffects[0] > 1e-4) {
         float gScale = 1.0 + (1.0 - uEffects[1]) * 3.0;
         vec2 gCoord = floor(sampleUv / max(uTexelSize, vec2(1e-5)) / gScale) + vec2(uTimeSec * 19.3, uTimeSec * 7.1);
@@ -787,21 +774,18 @@ void main() {
         col = clamp(col + n * uEffects[0] * (0.04 + 0.08 * uEffects[2]) * max(midMask, 0.35), 0.0, 1.0);
     }
 
-    // CRT Emulation
     if (uEffects[17] > 1e-4) {
-        float scan = 0.5 + 0.5 * sin(vTexCoord.y / max(uTexelSize.y, 1e-4) * 1.5);
-        float grille = 0.88 + 0.12 * sin(vTexCoord.x / max(uTexelSize.x, 1e-4) * 2.2);
+        float scan = 0.5 + 0.5 * sin(vStageUv.y / max(uTexelSize.y, 1e-4) * 1.5);
+        float grille = 0.88 + 0.12 * sin(vStageUv.x / max(uTexelSize.x, 1e-4) * 2.2);
         col *= mix(1.0, (1.0 - uEffects[18] * 0.45 * scan) * grille, uEffects[17]);
     }
 
-    // Vignette
     if (uEffects[22] != 0.0) {
-        float dist = length(vTexCoord - 0.5) * 1.414;
+        float dist = length(vStageUv - 0.5) * 1.414;
         float edge = smoothstep(uEffects[23], uEffects[23] + max(0.08, uEffects[24] * 0.7), dist);
         col = clamp(col * (1.0 - uEffects[22] * edge * 0.85), 0.0, 1.5);
     }
 
-    // Multi-Layer Masks (up to 4)
     vec3 finalCol = col;
     if (uMaskCount > 0) {
         float maxW = 0.0;

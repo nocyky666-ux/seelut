@@ -17,13 +17,10 @@ data class ScopesData(
     val histRed: FloatArray = FloatArray(64),
     val histGreen: FloatArray = FloatArray(64),
     val histBlue: FloatArray = FloatArray(64),
-    /** 48 columns x 32 height rows */
     val waveLuma: FloatArray = FloatArray(48 * 32),
-    /** 24 columns x 32 height rows per RGB channel */
     val paradeRed: FloatArray = FloatArray(24 * 32),
     val paradeGreen: FloatArray = FloatArray(24 * 32),
     val paradeBlue: FloatArray = FloatArray(24 * 32),
-    /** 48 x 48 Cb/Cr vectorscope density */
     val vectorscope: FloatArray = FloatArray(48 * 48)
 )
 
@@ -39,24 +36,47 @@ object ScopesComputer {
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
+        val rgba = ByteArray(((w + stepX - 1) / stepX) * ((h + stepY - 1) / stepY) * 4)
+        var sw = 0
+        var sh = 0
+        var outIdx = 0
+        for (y in 0 until h step stepY) {
+            sh++
+            var rowCount = 0
+            val rowOff = y * w
+            for (x in 0 until w step stepX) {
+                rowCount++
+                val c = pixels[rowOff + x]
+                rgba[outIdx++] = ((c ushr 16) and 0xFF).toByte()
+                rgba[outIdx++] = ((c ushr 8) and 0xFF).toByte()
+                rgba[outIdx++] = (c and 0xFF).toByte()
+                rgba[outIdx++] = (-1).toByte()
+            }
+            if (sw == 0) sw = rowCount
+        }
+        return computeFromRgba(rgba, sw.coerceAtLeast(1), sh.coerceAtLeast(1))
+    }
+
+    fun computeFromRgba(rgba: ByteArray, w: Int, h: Int): ScopesData {
+        if (w <= 0 || h <= 0 || rgba.size < w * h * 4) return ScopesData()
+
         val lRaw = IntArray(64)
         val rRaw = IntArray(64)
         val gRaw = IntArray(64)
         val bRaw = IntArray(64)
-
         val waveRaw = IntArray(48 * 32)
         val parRRaw = IntArray(24 * 32)
         val parGRaw = IntArray(24 * 32)
         val parBRaw = IntArray(24 * 32)
         val vecRaw = IntArray(48 * 48)
 
-        for (y in 0 until h step stepY) {
-            val rowOff = y * w
-            for (x in 0 until w step stepX) {
-                val c = pixels[rowOff + x]
-                val r = (c ushr 16) and 0xFF
-                val g = (c ushr 8) and 0xFF
-                val b = c and 0xFF
+        for (y in 0 until h) {
+            val rowOff = y * w * 4
+            for (x in 0 until w) {
+                val p = rowOff + x * 4
+                val r = rgba[p + 0].toInt() and 0xFF
+                val g = rgba[p + 1].toInt() and 0xFF
+                val b = rgba[p + 2].toInt() and 0xFF
                 val yLuma = (0.2126f * r + 0.7152f * g + 0.0722f * b).roundToInt().coerceIn(0, 255)
 
                 lRaw[yLuma ushr 2]++
@@ -73,7 +93,6 @@ object ScopesComputer {
                 parGRaw[col24 * 32 + (g ushr 3).coerceIn(0, 31)]++
                 parBRaw[col24 * 32 + (b ushr 3).coerceIn(0, 31)]++
 
-                // Rec.709 Cb & Cr in [-0.5, 0.5] mapped onto 48x48
                 val rf = r / 255f
                 val gf = g / 255f
                 val bf = b / 255f
@@ -86,10 +105,7 @@ object ScopesComputer {
             }
         }
 
-        val maxHist = max(
-            1,
-            max(max(lRaw.max(), rRaw.max()), max(gRaw.max(), bRaw.max()))
-        ).toFloat()
+        val maxHist = max(1, max(max(lRaw.max(), rRaw.max()), max(gRaw.max(), bRaw.max()))).toFloat()
 
         return ScopesData(
             histLuma = FloatArray(64) { lRaw[it] / maxHist },

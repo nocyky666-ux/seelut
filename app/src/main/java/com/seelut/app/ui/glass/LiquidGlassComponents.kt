@@ -83,21 +83,33 @@ fun Modifier.liquidGlassSurface(
     scaleXDeform: Float = 1f,
     scaleYDeform: Float = 1f,
     extraSurfaceTint: Color = Color.Unspecified,
-    surfaceVeilOverride: Float? = null
+    surfaceVeilOverride: Float? = null,
+    enableBackdropShader: Boolean = true
 ): Modifier {
     val palette = LocalSeeLutColors.current
     val effScaleX = pressScale * scaleXDeform
     val effScaleY = pressScale * scaleYDeform
-    if (colorAccurateMode) {
+    if (colorAccurateMode || !enableBackdropShader) {
         val resolvedShape = shape()
+        val fill = if (colorAccurateMode) palette.elevatedSurface
+        else if (extraSurfaceTint != Color.Unspecified) extraSurfaceTint
+        else Color.White.copy(alpha = 0.08f)
         return this
             .graphicsLayer {
                 scaleX = effScaleX
                 scaleY = effScaleY
             }
             .clip(resolvedShape)
-            .background(palette.elevatedSurface)
-            .border(0.6.dp, palette.hairline, resolvedShape)
+            .background(fill)
+            .border(
+                width = 0.75.dp,
+                brush = Brush.linearGradient(
+                    0f to Color.White.copy(alpha = 0.48f),
+                    0.5f to Color(0xFF8BE7FF).copy(alpha = 0.24f),
+                    1f to Color.White.copy(alpha = 0.28f)
+                ),
+                shape = resolvedShape
+            )
     }
 
     val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -160,15 +172,7 @@ fun Modifier.liquidGlassSurface(
                     )
                 }
             },
-            shadow = {
-                if (config.shadowStrength <= 0.01f) null
-                else Shadow(
-                    radius = 18.dp,
-                    offset = DpOffset(0.dp, 6.dp),
-                    color = Color.Black.copy(alpha = config.shadowStrength),
-                    alpha = 1f
-                )
-            },
+            shadow = null,
             layerBlock = if (effScaleX != 1f || effScaleY != 1f) {
                 {
                     scaleX = effScaleX
@@ -803,7 +807,7 @@ fun LiquidGlassToolChip(
         label = "chipScale"
     )
 
-    val tint = if (isSelected) palette.accent.copy(alpha = 0.72f) else Color.Unspecified
+    val tint = if (isSelected) palette.accent.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.09f)
 
     Box(
         modifier = modifier
@@ -814,7 +818,8 @@ fun LiquidGlassToolChip(
                 shape = { Capsule() },
                 colorAccurateMode = colorAccurateMode,
                 pressScale = scale,
-                extraSurfaceTint = tint
+                extraSurfaceTint = tint,
+                enableBackdropShader = false
             )
             .clickable(
                 interactionSource = interaction,
@@ -874,7 +879,6 @@ fun LiquidGlassSlider(
     var isDragging by remember { mutableStateOf(false) }
     var currentVal by remember { mutableFloatStateOf(value) }
     currentVal = value
-    val trackBackdrop = rememberLayerBackdrop()
 
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f)
     val progress = ((value - valueRange.start) / span).coerceIn(0f, 1f)
@@ -918,7 +922,6 @@ fun LiquidGlassSlider(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
-                    .layerBackdrop(trackBackdrop)
                     .clip(Capsule())
                     .background(Color.White.copy(alpha = 0.14f))
             ) {
@@ -983,14 +986,25 @@ fun LiquidGlassSlider(
                 modifier = Modifier
                     .offset { IntOffset(thumbX, 0) }
                     .size(thumbSizeDp)
-                    .liquidGlassSurface(
-                        backdrop = trackBackdrop,
-                        config = config.copy(rimShine = 0.95f, chromaticDispersion = 0.65f),
-                        shape = { CircleShape },
-                        colorAccurateMode = colorAccurateMode,
-                        pressScale = if (isDragging) 1.12f else 1f,
-                        extraSurfaceTint = Color.White.copy(alpha = if (isDragging) 0.45f else 0.78f),
-                        surfaceVeilOverride = 0.04f
+                    .graphicsLayer {
+                        val s = if (isDragging) 1.12f else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(
+                                Color.White,
+                                Color(0xFFE5F6FF).copy(alpha = if (isDragging) 0.90f else 0.96f),
+                                Color(0xFF8BD8FF).copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+                    .border(
+                        width = 0.9.dp,
+                        color = if (isDragging) palette.accent else Color.White.copy(alpha = 0.85f),
+                        shape = CircleShape
                     )
             )
         }

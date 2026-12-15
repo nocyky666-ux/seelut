@@ -74,12 +74,11 @@ fun LutsLibraryScreen(
 
     LaunchedEffect(previewImageUriString) {
         basePreviewThumb = withContext(Dispatchers.IO) {
-            MediaExporter.loadOrientedBitmap(
+            MediaExporter.loadUserBitmap(
                 context,
                 previewImageUriString?.let { Uri.parse(it) },
-                R.drawable.sample_scene,
                 maxDim = 540
-            )
+            ) ?: MediaExporter.createCalibrationChartBitmap(360, 240)
         }
     }
 
@@ -455,13 +454,15 @@ private fun LutLibraryGridCard(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSeeLutColors.current
-    var thumb by remember(lut.id, basePreview) { mutableStateOf<Bitmap?>(null) }
+    val cacheKey = remember(lut.id, basePreview?.hashCode()) { "lib_${lut.id}_${basePreview?.generationId ?: 0}" }
+    var thumb by remember(cacheKey) { mutableStateOf(ThumbnailCache.get(cacheKey)) }
 
-    LaunchedEffect(lut.id, basePreview) {
+    LaunchedEffect(cacheKey, basePreview) {
+        if (thumb != null) return@LaunchedEffect
         val base = basePreview ?: return@LaunchedEffect
         thumb = withContext(Dispatchers.Default) {
             val scaled = Bitmap.createScaledBitmap(base, 180, (180f * base.height / base.width.coerceAtLeast(1)).toInt().coerceAtLeast(80), true)
-            if (lut.id == "identity") scaled
+            val result = if (lut.id == "identity") scaled
             else {
                 val out = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
                 NativeColorBridge.gradeBitmap(
@@ -473,6 +474,8 @@ private fun LutLibraryGridCard(
                 scaled.recycle()
                 out
             }
+            ThumbnailCache.put(cacheKey, result)
+            result
         }
     }
 

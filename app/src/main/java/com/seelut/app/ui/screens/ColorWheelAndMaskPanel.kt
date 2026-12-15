@@ -432,6 +432,7 @@ fun PeekLutMasksAndLayersPanel(
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean,
     showMaskAdjustments: Boolean,
+    onShowMaskAdjustmentsChange: (Boolean) -> Unit,
     brushEraseMode: Boolean,
     onBrushEraseModeChange: (Boolean) -> Unit,
     brushSize: Float,
@@ -450,6 +451,7 @@ fun PeekLutMasksAndLayersPanel(
         val nextList = (layers + newLayer).takeLast(4)
         onGradeChange(grade.copy(maskLayers = nextList, mask = MaskParams(type = type)))
         onSelectMask(newLayer.id)
+        onShowMaskAdjustmentsChange(true)
     }
 
     fun updateLayer(updated: MaskLayer) {
@@ -537,6 +539,15 @@ fun PeekLutMasksAndLayersPanel(
                         style = SeeLutType.Callout.copy(color = palette.accent, fontWeight = FontWeight.SemiBold)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            Modifier
+                                .clip(Capsule())
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable { onShowMaskAdjustmentsChange(false) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            BasicText("Layers", style = SeeLutType.Caption.copy(color = palette.labelSecondary))
+                        }
                         Box(
                             Modifier
                                 .clip(Capsule())
@@ -701,7 +712,10 @@ fun PeekLutMasksAndLayersPanel(
                                     if (selected) palette.accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.08f),
                                     RoundedCornerShape(14.dp)
                                 )
-                                .clickable { onSelectMask(layer.id) }
+                                .clickable {
+                                    onSelectMask(layer.id)
+                                    onShowMaskAdjustmentsChange(true)
+                                }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)

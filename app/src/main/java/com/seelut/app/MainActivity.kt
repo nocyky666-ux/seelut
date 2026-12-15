@@ -4,12 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -62,9 +63,13 @@ private fun SeeLutRootApp() {
     val scope = rememberCoroutineScope()
     val repo = remember(context) { ProjectRepository(context) }
     val renderer = remember(context) { GlesColorRenderer(context) }
+    val stageController = remember(context) { GlMediaStageController(context) }
 
-    DisposableEffect(renderer) {
-        onDispose { renderer.release() }
+    DisposableEffect(renderer, stageController) {
+        onDispose {
+            stageController.release()
+            renderer.release()
+        }
     }
 
     val reduceMotion = remember(context) {
@@ -85,32 +90,8 @@ private fun SeeLutRootApp() {
     var showSettingsModal by remember { mutableStateOf(false) }
     var showInteractiveTour by remember { mutableStateOf(false) }
 
-    // Library state
-    var projects by remember {
-        mutableStateOf(
-            repo.loadProjects().ifEmpty {
-                listOf(
-                    SavedProject(
-                        id = "starter_photo",
-                        name = "Starter Scene",
-                        photoUriString = null,
-                        isVideo = false,
-                        aspectRatio = 1.333f,
-                        grade = ColorGradeParams()
-                    ),
-                    SavedProject(
-                        id = "starter_video",
-                        name = "Starter Clip",
-                        photoUriString = null,
-                        isVideo = true,
-                        durationMs = 2000L,
-                        aspectRatio = 1.333f,
-                        grade = ColorGradeParams()
-                    )
-                ).also { seeds -> seeds.forEach { repo.saveProject(it) } }
-            }
-        )
-    }
+    // 100% real user library (zero built-in dummy/sample projects)
+    var projects by remember { mutableStateOf(repo.loadProjects()) }
     var sortOrder by remember { mutableStateOf(ProjectSortOrder.RECENTLY_EDITED) }
     var batchEditMode by remember { mutableStateOf(false) }
     var selectedBatchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -120,6 +101,7 @@ private fun SeeLutRootApp() {
     var linkedFolders by remember { mutableStateOf(repo.loadLinkedFolders()) }
     var presets by remember { mutableStateOf(repo.loadPresets()) }
     var librarySelectedLutId by remember { mutableStateOf<String?>("deep_cine") }
+    var pendingLutForNextImport by remember { mutableStateOf<Lut3D?>(null) }
 
     // Active Editor Session State
     var isEditorOpen by remember { mutableStateOf(false) }
@@ -127,9 +109,9 @@ private fun SeeLutRootApp() {
     var grade by remember { mutableStateOf(ColorGradeParams()) }
     var undoStack by remember { mutableStateOf<List<ColorGradeParams>>(emptyList()) }
     var redoStack by remember { mutableStateOf<List<ColorGradeParams>>(emptyList()) }
+    var undoAnchorGrade by remember { mutableStateOf<ColorGradeParams?>(null) }
 
-    var sourceMediaBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var renderedPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var mediaAspect by remember { mutableFloatStateOf(1.333f) }
     var sourceThumb by remember { mutableStateOf<Bitmap?>(null) }
     var scopes by remember { mutableStateOf(ScopesData()) }
     var splitEnabled by remember { mutableStateOf(false) }
@@ -138,24 +120,35 @@ private fun SeeLutRootApp() {
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var pendingBakedCube by remember { mutableStateOf<Lut3D?>(null) }
 
-    // Video Editor state
-    var videoMeta by remember { mutableStateOf(VideoMetadata(2000L, 640, 480, 0, 30)) }
+    // Hardware Video Editor state
+    var videoMeta by remember { mutableStateOf(VideoMetadata(0L, 1280, 720, 0, 30)) }
     var videoPositionMs by remember { mutableLongStateOf(0L) }
     var isVideoPlaying by remember { mutableStateOf(false) }
     var isVideoMuted by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableStateOf<Float?>(null) }
 
-    fun pushGradeEdit(next: ColorGradeParams) {
+    // Gesture-grouped Undo history: collapses continuous slider drags into clean undo steps
+    fun onGradeEdit(next: ColorGradeParams) {
         if (next == grade) return
-        undoStack = (undoStack + grade).takeLast(40)
+        if (undoAnchorGrade == null) undoAnchorGrade = grade
         redoStack = emptyList()
         grade = next
+    }
+
+    LaunchedEffect(grade) {
+        val anchor = undoAnchorGrade ?: return@LaunchedEffect
+        delay(450L)
+        if (anchor != grade) {
+            undoStack = (undoStack + anchor).takeLast(40)
+        }
+        undoAnchorGrade = null
     }
 
     fun persistCurrentProject() {
         val proj = activeProject ?: return
         val updatedProj = proj.copy(grade = grade, updatedAtMillis = System.currentTimeMillis())
         activeProject = updatedProj
+        ThumbnailCache.invalidatePrefix("proj_${proj.id}_")
         scope.launch {
             val nextList = withContext(Dispatchers.IO) {
                 repo.saveProject(updatedProj)
@@ -170,13 +163,16 @@ private fun SeeLutRootApp() {
         grade = proj.grade
         undoStack = emptyList()
         redoStack = emptyList()
+        undoAnchorGrade = null
         videoPositionMs = 0L
         isVideoPlaying = false
         splitEnabled = false
+        mediaAspect = proj.aspectRatio.coerceIn(0.45f, 2.4f)
         isEditorOpen = true
     }
 
     fun closeEditorAndSave() {
+        stageController.pause()
         isVideoPlaying = false
         persistCurrentProject()
         isEditorOpen = false
@@ -193,7 +189,17 @@ private fun SeeLutRootApp() {
         if (grade.lutStackEnabled) availableLuts.firstOrNull { it.id == grade.lut2Id } else null
     }
 
-    // Auto-clear transient status banner
+    // Attach callbacks from hardware stage controller cleanly
+    LaunchedEffect(stageController) {
+        stageController.onScopesUpdated = { s -> scopes = s }
+        stageController.onPlayStateChanged = { playing -> isVideoPlaying = playing }
+        stageController.onVideoMetadataReady = { dur, aspect ->
+            videoMeta = videoMeta.copy(durationMs = dur)
+            if (aspect > 0.1f) mediaAspect = aspect
+        }
+        stageController.onVideoPlaybackError = { err -> statusMessage = err }
+    }
+
     LaunchedEffect(statusMessage) {
         if (statusMessage != null) {
             delay(2800L)
@@ -201,121 +207,79 @@ private fun SeeLutRootApp() {
         }
     }
 
-    // Load metadata / photo source when active project changes
     val activeUri = remember(activeProject?.photoUriString) {
         activeProject?.photoUriString?.let { Uri.parse(it) }
     }
     val isActiveVideo = activeProject?.isVideo == true
 
+    // Load Photo bitmap OR bind Hardware Video SurfaceTexture cleanly when editor opens / switches media
     LaunchedEffect(isEditorOpen, activeProject?.id, activeUri, isActiveVideo) {
-        if (!isEditorOpen) return@LaunchedEffect
-        if (isActiveVideo) {
-            val meta = withContext(Dispatchers.IO) { VideoEngine.readMetadata(context, activeUri) }
-            videoMeta = meta
-            val firstFrame = withContext(Dispatchers.IO) {
-                VideoEngine.extractFrame(context, activeUri, 0L, exact = true, maxDim = 960)
-                    ?: MediaExporter.loadOrientedBitmap(context, null, R.drawable.sample_scene, maxDim = 960)
-            }
-            sourceMediaBitmap = firstFrame
-            sourceThumb = Bitmap.createScaledBitmap(firstFrame, 200, (200f * firstFrame.height / firstFrame.width.coerceAtLeast(1)).toInt().coerceAtLeast(100), true)
-        } else {
-            val photo = withContext(Dispatchers.IO) {
-                MediaExporter.loadOrientedBitmap(context, activeUri, R.drawable.sample_scene, maxDim = 1280)
-            }
-            sourceMediaBitmap = photo
-            sourceThumb = Bitmap.createScaledBitmap(photo, 200, (200f * photo.height / photo.width.coerceAtLeast(1)).toInt().coerceAtLeast(100), true)
-        }
-    }
-
-    // Synchronized Audio player while Video plays in Editor
-    val mediaPlayer = remember { MediaPlayer() }
-    DisposableEffect(Unit) {
-        onDispose { runCatching { mediaPlayer.release() } }
-    }
-    LaunchedEffect(isEditorOpen, isActiveVideo, activeUri) {
-        runCatching { mediaPlayer.reset() }
-        if (isEditorOpen && isActiveVideo) {
-            runCatching {
-                if (activeUri == null) {
-                    context.resources.openRawResourceFd(R.raw.sample_clip).use { afd ->
-                        mediaPlayer.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                    }
-                } else {
-                    mediaPlayer.setDataSource(context, activeUri)
-                }
-                mediaPlayer.isLooping = true
-                mediaPlayer.prepare()
-            }
-        }
-    }
-    LaunchedEffect(isVideoMuted, isEditorOpen, isActiveVideo) {
-        val vol = if (isVideoMuted) 0f else 1f
-        runCatching { mediaPlayer.setVolume(vol, vol) }
-    }
-    LaunchedEffect(isEditorOpen, isActiveVideo, isVideoPlaying) {
-        if (isEditorOpen && isActiveVideo && isVideoPlaying) {
-            runCatching {
-                mediaPlayer.seekTo(videoPositionMs.toInt())
-                mediaPlayer.start()
-            }
-        } else {
-            runCatching { if (mediaPlayer.isPlaying) mediaPlayer.pause() }
-        }
-    }
-
-    // Sequential Video playback frame extraction (respecting Super 8 18fps vs 24fps cadence!)
-    LaunchedEffect(isEditorOpen, isActiveVideo, isVideoPlaying, activeUri, videoMeta.durationMs, grade.super8.cadenceFps, grade.super8.amount) {
-        if (!isEditorOpen || !isActiveVideo) {
-            isVideoPlaying = false
+        if (!isEditorOpen) {
+            stageController.pause()
             return@LaunchedEffect
         }
-        if (isVideoPlaying) {
-            val cadenceMs = if (grade.super8.amount > 0f && grade.super8.cadenceFps == 18) 56L else 42L
-            while (isVideoPlaying) {
-                val frame = withContext(Dispatchers.IO) {
-                    VideoEngine.extractFrame(context, activeUri, videoPositionMs, exact = false, maxDim = 720)
-                }
-                if (frame != null) sourceMediaBitmap = frame
-                delay(cadenceMs)
-                val next = videoPositionMs + cadenceMs
-                videoPositionMs = if (next >= videoMeta.durationMs) 0L else next
+        val uri = activeUri
+        if (uri == null) {
+            statusMessage = "Media file unavailable. Pick a photo or video."
+            return@LaunchedEffect
+        }
+
+        if (isActiveVideo) {
+            val (meta, poster) = withContext(Dispatchers.IO) {
+                val m = VideoEngine.readMetadata(context, uri)
+                val p = VideoEngine.extractFrame(context, uri, 0L, exact = true, maxDim = 960)
+                m to p
             }
+            videoMeta = meta
+            val uw = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.height else meta.width
+            val uh = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.width else meta.height
+            mediaAspect = (uw.toFloat() / uh.coerceAtLeast(1)).coerceIn(0.45f, 2.4f)
+            sourceThumb = poster?.let {
+                Bitmap.createScaledBitmap(it, 180, (180f * it.height / it.width.coerceAtLeast(1)).toInt().coerceAtLeast(90), true)
+            }
+            stageController.setMuted(isVideoMuted)
+            stageController.setVideo(uri = uri, posterFrame = poster, autoPlay = false)
         } else {
-            val exactFrame = withContext(Dispatchers.IO) {
-                VideoEngine.extractFrame(context, activeUri, videoPositionMs, exact = true, maxDim = 960)
+            val photo = withContext(Dispatchers.IO) {
+                MediaExporter.loadUserBitmap(context, uri, maxDim = 1440)
             }
-            if (exactFrame != null) sourceMediaBitmap = exactFrame
+            if (photo == null) {
+                statusMessage = "Could not load image file."
+                return@LaunchedEffect
+            }
+            mediaAspect = (photo.width.toFloat() / photo.height.coerceAtLeast(1)).coerceIn(0.45f, 2.4f)
+            sourceThumb = Bitmap.createScaledBitmap(photo, 180, (180f * photo.height / photo.width.coerceAtLeast(1)).toInt().coerceAtLeast(90), true)
+            stageController.setPhoto(photo)
         }
     }
 
-    // Unified GPU Shader Render + Live Scope Calculator
+    // Update GPU shader uniforms on stageController instantly (< 1ms per frame, 0 Bitmap allocs)
     LaunchedEffect(
-        isEditorOpen, sourceMediaBitmap, grade, selectedLut1, selectedLut2,
-        splitEnabled, appPrefs.splitAxis, splitPosition, showMaskOverlayTint, videoPositionMs, appPrefs.scopeMode
+        isEditorOpen, grade, selectedLut1, selectedLut2,
+        splitEnabled, appPrefs.splitAxis, splitPosition, showMaskOverlayTint, appPrefs.scopeMode
     ) {
         if (!isEditorOpen) return@LaunchedEffect
-        val src = sourceMediaBitmap ?: return@LaunchedEffect
-        val split = if (splitEnabled) splitPosition else -1f
-        val showOverlay = showMaskOverlayTint && grade.effectiveMaskLayers().isNotEmpty() && !splitEnabled
-        val (outBmp, nextScopes) = withContext(Dispatchers.Default) {
-            val rendered = renderer.renderSync(
-                source = src,
-                params = grade,
-                lut = selectedLut1,
-                splitBeforeX = split,
-                includeMaskOverlay = showOverlay,
-                lut2 = selectedLut2,
-                splitAxis = appPrefs.splitAxis,
-                timeSec = videoPositionMs / 1000f
-            )
-            val computed = if (appPrefs.scopeMode != ScopeMode.HIDDEN) ScopesComputer.compute(rendered) else ScopesData()
-            rendered to computed
-        }
-        renderedPreviewBitmap = outBmp
-        scopes = nextScopes
+        stageController.updateRenderParams(
+            nextGrade = grade,
+            nextLut1 = selectedLut1,
+            nextLut2 = selectedLut2,
+            nextSplitPos = if (splitEnabled) splitPosition else -1f,
+            nextSplitAxis = appPrefs.splitAxis,
+            nextShowOverlay = showMaskOverlayTint && grade.effectiveMaskLayers().isNotEmpty() && !splitEnabled,
+            nextScopeEnabled = appPrefs.scopeMode != ScopeMode.HIDDEN
+        )
     }
 
-    // Media & LUT & Document Tree Pickers
+    // Lightweight seekbar ticker during hardware video playback (zero frame decoding!)
+    LaunchedEffect(isEditorOpen, isActiveVideo, isVideoPlaying) {
+        if (isEditorOpen && isActiveVideo && isVideoPlaying) {
+            while (isVideoPlaying) {
+                videoPositionMs = stageController.currentPositionMs()
+                delay(75L)
+            }
+        }
+    }
+
     fun persistReadPerm(uri: Uri) {
         runCatching {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -324,62 +288,60 @@ private fun SeeLutRootApp() {
 
     var replacingMediaInEditor by remember { mutableStateOf(false) }
 
+    suspend fun createOrUpdateMediaProject(uri: Uri, forceIsVideo: Boolean? = null) {
+        val displayName = queryDisplayName(context, uri) ?: "Media"
+        val isVid = withContext(Dispatchers.IO) {
+            forceIsVideo ?: MediaExporter.detectIsVideoMedia(context, uri, displayName)
+        }
+        val starterGrade = pendingLutForNextImport?.let { lut ->
+            pendingLutForNextImport = null
+            ColorGradeParams(lutId = lut.id, lutName = lut.title, lutIntensity = 1f)
+        }
+
+        val newProj = withContext(Dispatchers.IO) {
+            if (isVid) {
+                val meta = VideoEngine.readMetadata(context, uri)
+                val uw = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.height else meta.width
+                val uh = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.width else meta.height
+                val ratio = (uw.toFloat() / uh.coerceAtLeast(1)).coerceIn(0.6f, 1.85f)
+                if (replacingMediaInEditor && activeProject != null) {
+                    activeProject!!.copy(photoUriString = uri.toString(), isVideo = true, durationMs = meta.durationMs, aspectRatio = ratio, updatedAtMillis = System.currentTimeMillis())
+                } else {
+                    SavedProject("vid_${UUID.randomUUID()}", displayName, uri.toString(), isVideo = true, durationMs = meta.durationMs, aspectRatio = ratio, grade = starterGrade ?: ColorGradeParams())
+                }
+            } else {
+                val bmp = MediaExporter.loadUserBitmap(context, uri, maxDim = 400)
+                val ratio = if (bmp != null) (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.6f, 1.85f) else 1.333f
+                bmp?.recycle()
+                if (replacingMediaInEditor && activeProject != null) {
+                    activeProject!!.copy(photoUriString = uri.toString(), isVideo = false, durationMs = 0L, aspectRatio = ratio, updatedAtMillis = System.currentTimeMillis())
+                } else {
+                    SavedProject("img_${UUID.randomUUID()}", displayName, uri.toString(), isVideo = false, durationMs = 0L, aspectRatio = ratio, grade = starterGrade ?: ColorGradeParams())
+                }
+            }
+        }
+        replacingMediaInEditor = false
+        withContext(Dispatchers.IO) { repo.saveProject(newProj) }
+        projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+        openProjectInEditor(newProj)
+    }
+
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         persistReadPerm(uri)
-        scope.launch {
-            val bmp = withContext(Dispatchers.IO) { MediaExporter.loadOrientedBitmap(context, uri, R.drawable.sample_scene, maxDim = 400) }
-            val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.6f, 1.85f)
-            val newProj = if (replacingMediaInEditor && activeProject != null) {
-                replacingMediaInEditor = false
-                activeProject!!.copy(photoUriString = uri.toString(), isVideo = false, aspectRatio = ratio, updatedAtMillis = System.currentTimeMillis())
-            } else {
-                SavedProject(
-                    id = "img_${UUID.randomUUID()}",
-                    name = queryDisplayName(context, uri) ?: "Photo",
-                    photoUriString = uri.toString(),
-                    isVideo = false,
-                    aspectRatio = ratio,
-                    grade = ColorGradeParams()
-                )
-            }
-            withContext(Dispatchers.IO) { repo.saveProject(newProj) }
-            projects = withContext(Dispatchers.IO) { repo.loadProjects() }
-            openProjectInEditor(newProj)
-        }
+        scope.launch { createOrUpdateMediaProject(uri, forceIsVideo = false) }
     }
 
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         persistReadPerm(uri)
-        scope.launch {
-            val meta = withContext(Dispatchers.IO) { VideoEngine.readMetadata(context, uri) }
-            val uprightW = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.height else meta.width
-            val uprightH = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.width else meta.height
-            val ratio = (uprightW.toFloat() / uprightH.coerceAtLeast(1)).coerceIn(0.6f, 1.85f)
-            val newProj = if (replacingMediaInEditor && activeProject != null) {
-                replacingMediaInEditor = false
-                activeProject!!.copy(photoUriString = uri.toString(), isVideo = true, durationMs = meta.durationMs, aspectRatio = ratio, updatedAtMillis = System.currentTimeMillis())
-            } else {
-                SavedProject(
-                    id = "vid_${UUID.randomUUID()}",
-                    name = queryDisplayName(context, uri) ?: "Video",
-                    photoUriString = uri.toString(),
-                    isVideo = true,
-                    durationMs = meta.durationMs,
-                    aspectRatio = ratio,
-                    grade = ColorGradeParams()
-                )
-            }
-            withContext(Dispatchers.IO) { repo.saveProject(newProj) }
-            projects = withContext(Dispatchers.IO) { repo.loadProjects() }
-            openProjectInEditor(newProj)
-        }
+        scope.launch { createOrUpdateMediaProject(uri, forceIsVideo = true) }
     }
 
     val previewImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             persistReadPerm(uri)
+            ThumbnailCache.invalidatePrefix("lib_")
             val nextPrefs = appPrefs.copy(previewImageUriString = uri.toString())
             appPrefs = nextPrefs
             repo.saveAppPrefs(nextPrefs)
@@ -389,26 +351,23 @@ private fun SeeLutRootApp() {
     val lutOrMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         persistReadPerm(uri)
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        val name = queryDisplayName(context, uri) ?: "Imported_LUT.cube"
+        val name = queryDisplayName(context, uri) ?: "Imported_File"
+        val lower = name.lowercase(Locale.US)
         scope.launch {
-            if (mime.startsWith("image/") && !name.lowercase().endsWith(".png")) {
-                val newProj = SavedProject("img_${UUID.randomUUID()}", name, uri.toString(), isVideo = false)
-                withContext(Dispatchers.IO) { repo.saveProject(newProj) }
-                projects = withContext(Dispatchers.IO) { repo.loadProjects() }
-                openProjectInEditor(newProj)
-            } else if (mime.startsWith("video/")) {
-                val meta = withContext(Dispatchers.IO) { VideoEngine.readMetadata(context, uri) }
-                val newProj = SavedProject("vid_${UUID.randomUUID()}", name, uri.toString(), isVideo = true, durationMs = meta.durationMs)
-                withContext(Dispatchers.IO) { repo.saveProject(newProj) }
-                projects = withContext(Dispatchers.IO) { repo.loadProjects() }
-                openProjectInEditor(newProj)
+            val isLutText = lower.endsWith(".cube") || lower.endsWith(".3dl") || lower.endsWith(".look")
+            val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
+            val isVideo = if (isLutText) false else withContext(Dispatchers.IO) { MediaExporter.detectIsVideoMedia(context, uri, name) }
+            val isImage = !isLutText && !isVideo && (mime.startsWith("image/") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".heic"))
+
+            if (isVideo || isImage) {
+                createOrUpdateMediaProject(uri, forceIsVideo = isVideo)
             } else {
+                // Treat as 3D LUT file (.cube, .3dl, .look, or Hald PNG)
                 val imported = withContext(Dispatchers.IO) {
                     runCatching {
-                        if (name.lowercase().endsWith(".png")) {
+                        if (lower.endsWith(".png")) {
                             val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                                ?: error("Cannot decode Hald PNG")
+                                ?: error("Cannot decode PNG")
                             val pixels = IntArray(bmp.width * bmp.height)
                             bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
                             LutParser.parseHaldPng(pixels, bmp.width, bmp.height, name.substringBeforeLast('.'))
@@ -423,10 +382,10 @@ private fun SeeLutRootApp() {
                     withContext(Dispatchers.IO) { repo.saveCustomLut(lut) }
                     availableLuts = (BuiltInLuts.all + repo.loadCustomLuts()).distinctBy { it.id }
                     librarySelectedLutId = lut.id
-                    if (isEditorOpen) pushGradeEdit(grade.copy(lutId = lut.id, lutName = lut.title, lutIntensity = 1f))
+                    if (isEditorOpen) onGradeEdit(grade.copy(lutId = lut.id, lutName = lut.title, lutIntensity = 1f))
                     statusMessage = "LUT imported: ${lut.title} (${lut.size}³)"
                 }.onFailure { err ->
-                    statusMessage = "Import failed: ${err.message ?: "unknown format"}"
+                    statusMessage = "Unsupported file: ${err.message ?: "invalid LUT/media"}"
                 }
             }
         }
@@ -474,7 +433,8 @@ private fun SeeLutRootApp() {
         if (isEditorOpen && activeProject != null) {
             EditorScreen(
                 isVideo = isActiveVideo,
-                previewBitmap = renderedPreviewBitmap ?: sourceMediaBitmap,
+                stageController = stageController,
+                mediaAspect = mediaAspect,
                 sourceThumb = sourceThumb,
                 scopes = scopes,
                 scopeMode = appPrefs.scopeMode,
@@ -486,11 +446,16 @@ private fun SeeLutRootApp() {
                     repo.saveAppPrefs(nextPrefs)
                 },
                 grade = grade,
-                onGradeChange = ::pushGradeEdit,
-                canUndo = undoStack.isNotEmpty(),
+                onGradeChange = ::onGradeEdit,
+                canUndo = undoStack.isNotEmpty() || undoAnchorGrade != null,
                 canRedo = redoStack.isNotEmpty(),
                 onUndo = {
-                    if (undoStack.isNotEmpty()) {
+                    val pendingAnchor = undoAnchorGrade
+                    if (pendingAnchor != null) {
+                        redoStack = redoStack + grade
+                        grade = pendingAnchor
+                        undoAnchorGrade = null
+                    } else if (undoStack.isNotEmpty()) {
                         val prev = undoStack.last()
                         redoStack = redoStack + grade
                         undoStack = undoStack.dropLast(1)
@@ -505,7 +470,7 @@ private fun SeeLutRootApp() {
                         grade = nxt
                     }
                 },
-                onResetAll = { pushGradeEdit(ColorGradeParams()) },
+                onResetAll = { onGradeEdit(ColorGradeParams()) },
                 luts = availableLuts,
                 presets = presets,
                 keepColorSpaceOnPresets = appPrefs.keepColorSpaceOnPresets,
@@ -525,7 +490,7 @@ private fun SeeLutRootApp() {
                     val next = if (appPrefs.keepColorSpaceOnPresets) {
                         preset.grade.copy(cst = grade.cst)
                     } else preset.grade
-                    pushGradeEdit(next)
+                    onGradeEdit(next)
                     statusMessage = "Applied ${preset.name}"
                 },
                 onDeletePreset = { preset ->
@@ -552,7 +517,8 @@ private fun SeeLutRootApp() {
                     scope.launch {
                         statusMessage = "Rendering full resolution..."
                         val res = withContext(Dispatchers.Default) {
-                            val full = MediaExporter.loadOrientedBitmap(context, activeUri, R.drawable.sample_scene, maxDim = 0)
+                            val full = MediaExporter.loadUserBitmap(context, activeUri, maxDim = 0)
+                                ?: return@withContext Result.failure(IllegalStateException("Source image unavailable"))
                             val graded = renderer.renderSync(full, grade, selectedLut1, -1f, false, selectedLut2)
                             MediaExporter.saveImageToGallery(context, graded, fmt, "SeeLUT")
                         }
@@ -564,6 +530,7 @@ private fun SeeLutRootApp() {
                 },
                 onExportVideo = {
                     if (exportProgress != null) return@EditorScreen
+                    stageController.pause()
                     isVideoPlaying = false
                     scope.launch {
                         exportProgress = 0f
@@ -587,9 +554,12 @@ private fun SeeLutRootApp() {
                 },
                 onExportVideoStill = {
                     scope.launch {
-                        val srcFrame = sourceMediaBitmap ?: return@launch
+                        val posMs = stageController.currentPositionMs()
+                        statusMessage = "Capturing full-res frame..."
                         val res = withContext(Dispatchers.Default) {
-                            val graded = renderer.renderSync(srcFrame, grade, selectedLut1, -1f, false, selectedLut2, timeSec = videoPositionMs / 1000f)
+                            val rawFrame = VideoEngine.extractFrame(context, activeUri, posMs, exact = true, maxDim = 0)
+                                ?: return@withContext Result.failure(IllegalStateException("Unable to extract video frame"))
+                            val graded = renderer.renderSync(rawFrame, grade, selectedLut1, -1f, false, selectedLut2, timeSec = posMs / 1000f)
                             MediaExporter.saveImageToGallery(context, graded, ExportImageFormat.PNG, "SeeLUT")
                         }
                         statusMessage = res.fold(
@@ -614,17 +584,20 @@ private fun SeeLutRootApp() {
                 videoPositionMs = videoPositionMs,
                 isPlaying = isVideoPlaying,
                 isMuted = isVideoMuted,
-                onTogglePlay = { isVideoPlaying = !isVideoPlaying },
+                onTogglePlay = { stageController.togglePlay() },
                 onSeekMs = { ms ->
-                    isVideoPlaying = false
-                    videoPositionMs = ms.coerceIn(0L, videoMeta.durationMs)
+                    val clamped = ms.coerceIn(0L, videoMeta.durationMs)
+                    videoPositionMs = clamped
+                    stageController.seekTo(clamped)
                 },
-                onToggleMute = { isVideoMuted = !isVideoMuted },
+                onToggleMute = {
+                    isVideoMuted = !isVideoMuted
+                    stageController.setMuted(isVideoMuted)
+                },
                 onBack = ::closeEditorAndSave,
                 onChangeMedia = {
                     replacingMediaInEditor = true
-                    if (isActiveVideo) videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                    else imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    lutOrMediaPicker.launch(arrayOf("image/*", "video/*"))
                 },
                 onOpenSettings = { showSettingsModal = true },
                 showMaskOverlayTint = showMaskOverlayTint,
@@ -638,7 +611,6 @@ private fun SeeLutRootApp() {
             )
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Content box wrapped in rootBackdrop; bottom floating morph pill sits outside as sibling!
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -670,6 +642,7 @@ private fun SeeLutRootApp() {
                                         withContext(Dispatchers.IO) {
                                             projects.filter { it.id in selectedBatchIds }.forEach {
                                                 repo.saveProject(it.copy(grade = g, updatedAtMillis = System.currentTimeMillis()))
+                                                ThumbnailCache.invalidatePrefix("proj_${it.id}_")
                                             }
                                         }
                                         projects = withContext(Dispatchers.IO) { repo.loadProjects() }
@@ -707,6 +680,7 @@ private fun SeeLutRootApp() {
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
                                             repo.saveProject(proj.copy(grade = g, updatedAtMillis = System.currentTimeMillis()))
+                                            ThumbnailCache.invalidatePrefix("proj_${proj.id}_")
                                         }
                                         projects = withContext(Dispatchers.IO) { repo.loadProjects() }
                                     }
@@ -726,14 +700,6 @@ private fun SeeLutRootApp() {
                                 onPickImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                 onPickVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                                 onPickFiles = { lutOrMediaPicker.launch(arrayOf("*/*")) },
-                                onOpenSamplePhoto = {
-                                    val newProj = SavedProject("smp_img_${System.currentTimeMillis()}", "Sample Scene", null, isVideo = false)
-                                    openProjectInEditor(newProj)
-                                },
-                                onOpenSampleVideo = {
-                                    val newProj = SavedProject("smp_vid_${System.currentTimeMillis()}", "Sample Clip", null, isVideo = true, durationMs = 2000L)
-                                    openProjectInEditor(newProj)
-                                },
                                 onOpenSettings = { showSettingsModal = true },
                                 glassConfig = effectiveGlass,
                                 colorAccurateMode = colorAccurateMode,
@@ -747,16 +713,17 @@ private fun SeeLutRootApp() {
                                 linkedFolders = linkedFolders,
                                 onSelectPreviewLut = { lut -> librarySelectedLutId = lut.id },
                                 onApplyLutToProject = { lut ->
-                                    val target = activeProject ?: projects.firstOrNull() ?: SavedProject(
-                                        id = "lut_edit_${System.currentTimeMillis()}",
-                                        name = lut.title,
-                                        photoUriString = appPrefs.previewImageUriString,
-                                        isVideo = false
-                                    )
-                                    val applied = target.copy(
-                                        grade = target.grade.copy(lutId = lut.id, lutName = lut.title, lutIntensity = 1f)
-                                    )
-                                    openProjectInEditor(applied)
+                                    val existing = activeProject ?: projects.firstOrNull()
+                                    if (existing != null) {
+                                        val applied = existing.copy(
+                                            grade = existing.grade.copy(lutId = lut.id, lutName = lut.title, lutIntensity = 1f)
+                                        )
+                                        openProjectInEditor(applied)
+                                    } else {
+                                        pendingLutForNextImport = lut
+                                        Toast.makeText(context, "Select a photo or video to apply ${lut.title}", Toast.LENGTH_SHORT).show()
+                                        lutOrMediaPicker.launch(arrayOf("image/*", "video/*"))
+                                    }
                                 },
                                 onImportLutFile = { lutOrMediaPicker.launch(arrayOf("*/*")) },
                                 onDeleteCustomLut = { lut ->
@@ -782,7 +749,6 @@ private fun SeeLutRootApp() {
                     }
                 }
 
-                // Floating Morphing Clear Liquid Glass 2-Tab Pill ([Projects | LUTs] matching PeekLUT & Video Ref)
                 LiquidGlassTabBar(
                     tabs = tabs,
                     selectedIndex = rootTab,
@@ -805,6 +771,7 @@ private fun SeeLutRootApp() {
                 previewImageUriString = appPrefs.previewImageUriString,
                 onPickPreviewImage = { previewImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onResetPreviewImage = {
+                    ThumbnailCache.invalidatePrefix("lib_")
                     val nextPrefs = appPrefs.copy(previewImageUriString = null)
                     appPrefs = nextPrefs
                     repo.saveAppPrefs(nextPrefs)
@@ -825,9 +792,11 @@ private fun SeeLutRootApp() {
                 },
                 onStartInteractiveTour = {
                     showInteractiveTour = true
-                    if (!isEditorOpen) {
-                        val starter = projects.firstOrNull() ?: SavedProject("tour_sample", "Sample Scene", null)
-                        openProjectInEditor(starter)
+                    val latest = activeProject ?: projects.firstOrNull()
+                    if (latest != null) {
+                        openProjectInEditor(latest)
+                    } else {
+                        Toast.makeText(context, "Import a video or photo to start the editor tour", Toast.LENGTH_SHORT).show()
                     }
                 },
                 onDismiss = { showSettingsModal = false }

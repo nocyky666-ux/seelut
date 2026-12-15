@@ -161,4 +161,21 @@ class ColorMathAndCurveTest {
         assertTrue("Red pixel should match red qualifier, was $redW", redW > 0.7f)
         assertTrue("Cyan pixel should not match red qualifier, was $cyanW", cyanW < 0.1f)
     }
+
+    @Test
+    fun scopesComputerFromRgbaDistinguishesRedVsNeutral() {
+        val w = 8
+        val h = 8
+        val redRgba = ByteArray(w * h * 4)
+        for (i in 0 until w * h) {
+            redRgba[i * 4 + 0] = 240.toByte()
+            redRgba[i * 4 + 1] = 20.toByte()
+            redRgba[i * 4 + 2] = 20.toByte()
+            redRgba[i * 4 + 3] = 255.toByte()
+        }
+        val redScopes = ScopesComputer.computeFromRgba(redRgba, w, h)
+        assertTrue("High red histogram bin should peak", redScopes.histRed.slice(50..63).max() > 0.9f)
+        assertTrue("High blue histogram bin should stay near 0", redScopes.histBlue.slice(50..63).max() < 0.05f)
+        assertTrue("Vectorscope center should be quiet for pure saturated red", redScopes.vectorscope[24 * 48 + 24] < 0.1f)
+    }
 }

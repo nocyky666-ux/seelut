@@ -64,7 +64,8 @@ import kotlin.math.sin
 @Composable
 fun EditorScreen(
     isVideo: Boolean,
-    previewBitmap: Bitmap?,
+    stageController: GlMediaStageController,
+    mediaAspect: Float,
     sourceThumb: Bitmap?,
     scopes: ScopesData,
     scopeMode: ScopeMode,
@@ -158,48 +159,44 @@ fun EditorScreen(
                     .padding(top = 86.dp, bottom = if (isVideo) 220.dp else 168.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (previewBitmap != null) {
-                    val bmpAspect = previewBitmap.width.toFloat() / previewBitmap.height.coerceAtLeast(1).toFloat()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(bmpAspect.coerceIn(0.48f, 2.4f))
-                    ) {
-                        Image(
-                            bitmap = previewBitmap.asImageBitmap(),
-                            contentDescription = "Graded Preview",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                val safeAspect = mediaAspect.coerceIn(0.45f, 2.4f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(safeAspect)
+                ) {
+                    GlMediaStageSurface(
+                        controller = stageController,
+                        modifier = Modifier.fillMaxSize()
+                    )
 
-                        // Interactive Mask Canvas Overlay (Linear / Radial / Draw / Rect)
-                        if (activeCategory == EditorCategory.MASKS && selectedMask != null && selectedMask.enabled) {
-                            InteractiveMaskOverlay(
-                                layer = selectedMask,
-                                brushSize = brushSize,
-                                brushEraseMode = brushEraseMode,
-                                onUpdateLayer = { updated ->
-                                    val next = maskLayers.map { if (it.id == updated.id) updated else it }
-                                    onGradeChange(grade.copy(maskLayers = next))
-                                }
-                            )
-                        }
-
-                        // Interactive Crop Frame Overlay
-                        if (activeCategory == EditorCategory.CROP) {
-                            InteractiveCropOverlay(crop = grade.crop) { nextCrop ->
-                                onGradeChange(grade.copy(crop = nextCrop))
+                    // Interactive Mask Canvas Overlay (Linear / Radial / Draw / Rect)
+                    if (activeCategory == EditorCategory.MASKS && selectedMask != null && selectedMask.enabled) {
+                        InteractiveMaskOverlay(
+                            layer = selectedMask,
+                            brushSize = brushSize,
+                            brushEraseMode = brushEraseMode,
+                            onUpdateLayer = { updated ->
+                                val next = maskLayers.map { if (it.id == updated.id) updated else it }
+                                onGradeChange(grade.copy(maskLayers = next))
                             }
-                        }
+                        )
+                    }
 
-                        // Split Compare Overlay (Vertical or Horizontal)
-                        if (splitEnabled) {
-                            SplitCompareOverlay(
-                                splitAxis = splitAxis,
-                                splitPosition = splitPosition,
-                                onPositionChange = onSplitPositionChange
-                            )
+                    // Interactive Crop Frame Overlay
+                    if (activeCategory == EditorCategory.CROP) {
+                        InteractiveCropOverlay(crop = grade.crop) { nextCrop ->
+                            onGradeChange(grade.copy(crop = nextCrop))
                         }
+                    }
+
+                    // Split Compare Overlay (Vertical or Horizontal)
+                    if (splitEnabled) {
+                        SplitCompareOverlay(
+                            splitAxis = splitAxis,
+                            splitPosition = splitPosition,
+                            onPositionChange = onSplitPositionChange
+                        )
                     }
                 }
             }
@@ -455,6 +452,7 @@ fun EditorScreen(
                             glassConfig = glassConfig,
                             colorAccurateMode = colorAccurateMode,
                             showMaskAdjustments = showMaskAdjustments,
+                            onShowMaskAdjustmentsChange = { showMaskAdjustments = it },
                             brushEraseMode = brushEraseMode,
                             onBrushEraseModeChange = { brushEraseMode = it },
                             brushSize = brushSize,
@@ -469,7 +467,7 @@ fun EditorScreen(
                             colorAccurateMode = colorAccurateMode
                         )
                         EditorCategory.CUBE_EXPORT -> ExportLutDrawerContent(
-                            previewBitmap = previewBitmap,
+                            previewBitmap = sourceThumb,
                             onExportCube = onExportCube,
                             backdrop = stageBackdrop,
                             glassConfig = glassConfig,
@@ -820,28 +818,50 @@ private fun InteractiveMaskOverlay(
     onUpdateLayer: (MaskLayer) -> Unit
 ) {
     val palette = LocalSeeLutColors.current
+    var dragMode by remember { mutableIntStateOf(0) } // 0=center move, 1=rim resize/rotate
+
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(layer.id, layer.type, brushSize, brushEraseMode) {
-                detectDragGestures { change, drag ->
-                    change.consume()
-                    val w = size.width.coerceAtLeast(1)
-                    val h = size.height.coerceAtLeast(1)
-                    if (layer.type == MaskShapeType.DRAW) {
-                        val pt = MaskStrokePoint(
-                            x = (change.position.x / w).coerceIn(0f, 1f),
-                            y = (change.position.y / h).coerceIn(0f, 1f),
-                            radius = brushSize,
-                            erase = brushEraseMode
-                        )
-                        onUpdateLayer(layer.copy(drawStrokes = (layer.drawStrokes + pt).takeLast(320)))
-                    } else if (layer.type == MaskShapeType.LINEAR || layer.type == MaskShapeType.CIRCLE || layer.type == MaskShapeType.RECT) {
-                        val nx = (layer.centerX + drag.x / w).coerceIn(0f, 1f)
-                        val ny = (layer.centerY + drag.y / h).coerceIn(0f, 1f)
-                        onUpdateLayer(layer.copy(centerX = nx, centerY = ny))
+            .pointerInput(layer.id, layer.type, brushSize, brushEraseMode, layer) {
+                detectDragGestures(
+                    onDragStart = { start ->
+                        if (layer.type == MaskShapeType.LINEAR || layer.type == MaskShapeType.CIRCLE || layer.type == MaskShapeType.RECT) {
+                            val w = size.width.coerceAtLeast(1).toFloat()
+                            val h = size.height.coerceAtLeast(1).toFloat()
+                            val distFromCenter = hypot((start.x / w - layer.centerX), (start.y / h - layer.centerY))
+                            dragMode = if (distFromCenter > 0.14f) 1 else 0
+                        }
+                    },
+                    onDrag = { change, drag ->
+                        change.consume()
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        val h = size.height.coerceAtLeast(1).toFloat()
+                        if (layer.type == MaskShapeType.DRAW) {
+                            val pt = MaskStrokePoint(
+                                x = (change.position.x / w).coerceIn(0f, 1f),
+                                y = (change.position.y / h).coerceIn(0f, 1f),
+                                radius = brushSize,
+                                erase = brushEraseMode
+                            )
+                            onUpdateLayer(layer.copy(drawStrokes = (layer.drawStrokes + pt).takeLast(320)))
+                        } else if (dragMode == 1 && layer.type == MaskShapeType.LINEAR) {
+                            val cx = layer.centerX * w
+                            val cy = layer.centerY * h
+                            val angDeg = Math.toDegrees(atan2((change.position.y - cy).toDouble(), (change.position.x - cx).toDouble())).toFloat()
+                            val feather = (hypot(change.position.x - cx, change.position.y - cy) / (h * 0.45f)).coerceIn(0.03f, 0.85f)
+                            onUpdateLayer(layer.copy(angleDeg = angDeg - 90f, feather = feather))
+                        } else if (dragMode == 1 && (layer.type == MaskShapeType.CIRCLE || layer.type == MaskShapeType.RECT)) {
+                            val nextRx = kotlin.math.abs(change.position.x / w - layer.centerX).coerceIn(0.06f, 0.85f)
+                            val nextRy = kotlin.math.abs(change.position.y / h - layer.centerY).coerceIn(0.06f, 0.85f)
+                            onUpdateLayer(layer.copy(radiusX = nextRx, radiusY = nextRy))
+                        } else {
+                            val nx = (layer.centerX + drag.x / w).coerceIn(0f, 1f)
+                            val ny = (layer.centerY + drag.y / h).coerceIn(0f, 1f)
+                            onUpdateLayer(layer.copy(centerX = nx, centerY = ny))
+                        }
                     }
-                }
+                )
             }
             .pointerInput(layer.id, layer.type, brushSize, brushEraseMode) {
                 if (layer.type == MaskShapeType.DRAW) {
@@ -867,11 +887,11 @@ private fun InteractiveMaskOverlay(
                 val dir = Offset(cos(rad).toFloat(), sin(rad).toFloat())
                 val perp = Offset(-dir.y, dir.x)
                 val fLen = layer.feather * h * 0.45f
-                drawLine(Color.White.copy(alpha = 0.85f), Offset(0f, cy), Offset(w, cy), strokeWidth = 1.6.dp.toPx())
-                drawLine(Color.White, Offset(cx, cy - fLen), Offset(cx, cy + fLen), strokeWidth = 2.dp.toPx())
+                drawLine(Color.White.copy(alpha = 0.85f), Offset(cx - dir.x * w, cy - dir.y * w), Offset(cx + dir.x * w, cy + dir.y * w), strokeWidth = 1.6.dp.toPx())
+                drawLine(Color.White, Offset(cx - perp.x * fLen, cy - perp.y * fLen), Offset(cx + perp.x * fLen, cy + perp.y * fLen), strokeWidth = 2.dp.toPx())
                 drawCircle(Color.White, radius = 6.dp.toPx(), center = Offset(cx, cy))
                 drawCircle(palette.accent, radius = 3.5.dp.toPx(), center = Offset(cx, cy))
-                drawLine(Color.White.copy(alpha = 0.5f), Offset(cx - perp.x * 24f, cy - perp.y * 24f), Offset(cx + perp.x * 24f, cy + perp.y * 24f))
+                drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(cx + perp.x * fLen, cy + perp.y * fLen))
             }
             MaskShapeType.CIRCLE, MaskShapeType.RECT -> {
                 val rx = layer.radiusX * w
@@ -893,6 +913,7 @@ private fun InteractiveMaskOverlay(
                 }
                 drawCircle(Color.White, radius = 6.dp.toPx(), center = Offset(cx, cy))
                 drawCircle(palette.accent, radius = 3.5.dp.toPx(), center = Offset(cx, cy))
+                drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(cx + rx, cy))
             }
             else -> Unit
         }
@@ -938,29 +959,52 @@ private fun SplitCompareOverlay(
     splitPosition: Float,
     onPositionChange: (Float) -> Unit
 ) {
-    Canvas(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(splitAxis, splitPosition) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    val next = if (splitAxis == 0) {
-                        (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0.05f, 0.95f)
-                    } else {
-                        (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0.05f, 0.95f)
-                    }
-                    onPositionChange(next)
-                }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val wPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val hPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            if (splitAxis == 0) {
+                val x = splitPosition * size.width
+                drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.8.dp.toPx())
+                drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(x, size.height * 0.5f))
+            } else {
+                val y = splitPosition * size.height
+                drawLine(Color.White, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.8.dp.toPx())
+                drawCircle(Color.White, radius = 9.dp.toPx(), center = Offset(size.width * 0.5f, y))
             }
-    ) {
+        }
+
+        // Only capture drag on a 44dp handle band around the split line so masks below remain touchable!
         if (splitAxis == 0) {
-            val x = splitPosition * size.width
-            drawLine(Color.White, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.8.dp.toPx())
-            drawCircle(Color.White, radius = 8.dp.toPx(), center = Offset(x, size.height * 0.5f))
+            val offsetX = with(density) { (splitPosition * wPx - 22.dp.toPx()).toInt() }
+            Box(
+                modifier = Modifier
+                    .offset { androidx.compose.ui.unit.IntOffset(offsetX, 0) }
+                    .width(44.dp)
+                    .fillMaxHeight()
+                    .pointerInput(splitAxis, wPx) {
+                        detectDragGestures { change, drag ->
+                            change.consume()
+                            onPositionChange((splitPosition + drag.x / wPx).coerceIn(0.04f, 0.96f))
+                        }
+                    }
+            )
         } else {
-            val y = splitPosition * size.height
-            drawLine(Color.White, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.8.dp.toPx())
-            drawCircle(Color.White, radius = 8.dp.toPx(), center = Offset(size.width * 0.5f, y))
+            val offsetY = with(density) { (splitPosition * hPx - 22.dp.toPx()).toInt() }
+            Box(
+                modifier = Modifier
+                    .offset { androidx.compose.ui.unit.IntOffset(0, offsetY) }
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .pointerInput(splitAxis, hPx) {
+                        detectDragGestures { change, drag ->
+                            change.consume()
+                            onPositionChange((splitPosition + drag.y / hPx).coerceIn(0.04f, 0.96f))
+                        }
+                    }
+            )
         }
     }
 }

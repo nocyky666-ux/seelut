@@ -14,7 +14,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import com.seelut.app.R
 import com.seelut.app.color.ColorGradeParams
 import com.seelut.app.color.GlesColorRenderer
 import com.seelut.app.color.Lut3D
@@ -34,17 +33,19 @@ data class VideoMetadata(
 object VideoEngine {
 
     fun readMetadata(context: Context, uri: Uri?): VideoMetadata {
+        if (uri == null) return VideoMetadata(0L, 1280, 720, 0, 30)
         val retriever = MediaMetadataRetriever()
         return try {
-            setDataSource(context, retriever, uri)
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 2000L
-            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 640
-            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 480
+            retriever.setDataSource(context, uri)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 1000L
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
             val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()?.roundToInt()?.coerceIn(15, 60) ?: 30
+            val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                ?.toFloatOrNull()?.roundToInt()?.coerceIn(15, 60) ?: 30
             VideoMetadata(durationMs.coerceAtLeast(100L), w, h, rot, fps)
         } catch (_: Throwable) {
-            VideoMetadata(2000L, 640, 480, 0, 30)
+            VideoMetadata(1000L, 1280, 720, 0, 30)
         } finally {
             runCatching { retriever.release() }
         }
@@ -57,15 +58,16 @@ object VideoEngine {
         exact: Boolean,
         maxDim: Int = 960
     ): Bitmap? {
+        if (uri == null) return null
         val retriever = MediaMetadataRetriever()
         return try {
-            setDataSource(context, retriever, uri)
+            retriever.setDataSource(context, uri)
             val option = if (exact) {
                 MediaMetadataRetriever.OPTION_CLOSEST
             } else {
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             }
-            val timeUs = (positionMs.coerceAtLeast(0L)) * 1000L
+            val timeUs = positionMs.coerceAtLeast(0L) * 1000L
             retriever.getScaledFrameAtTime(timeUs, option, maxDim, maxDim)
         } catch (_: Throwable) {
             null
@@ -76,7 +78,7 @@ object VideoEngine {
 
     /**
      * Exports graded + masked video frames through the exact same GLES shader pipeline
-     * into an H.264 MP4 with original audio track preserved.
+     * into an H.264 MP4 with compatible audio track preserved.
      */
     fun exportGradedMp4(
         context: Context,
@@ -87,17 +89,17 @@ object VideoEngine {
         lut2: Lut3D? = null,
         onProgress: (Float) -> Unit
     ): Result<String> = runCatching {
+        requireNotNull(uri) { "No video selected for export" }
         val meta = readMetadata(context, uri)
         val uprightW = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.height else meta.width
         val uprightH = if (meta.rotationDeg == 90 || meta.rotationDeg == 270) meta.width else meta.height
 
-        // Align output dimensions to even multiples of 16 and cap at 1080p for encoder compatibility
         val maxEdge = 1080
         val scale = if (max(uprightW, uprightH) > maxEdge) maxEdge.toFloat() / max(uprightW, uprightH) else 1f
         val encW = (((uprightW * scale).roundToInt()) / 16 * 16).coerceAtLeast(256)
         val encH = (((uprightH * scale).roundToInt()) / 16 * 16).coerceAtLeast(256)
         val fps = if (params.super8.amount > 0f && params.super8.cadenceFps == 18) 18 else meta.fps.coerceIn(24, 30)
-        val totalFrames = ((meta.durationMs / 1000.0) * fps).roundToInt().coerceIn(2, 900)
+        val totalFrames = ((meta.durationMs / 1000.0) * fps).roundToInt().coerceIn(2, 1800)
 
         val tempOutFile = File(context.cacheDir, "seelut_export_${System.currentTimeMillis()}.mp4")
         var encoder: MediaCodec? = null
@@ -107,15 +109,18 @@ object VideoEngine {
         val audioExtractor = MediaExtractor()
 
         try {
-            setDataSource(context, retriever, uri)
-            setExtractorSource(context, audioExtractor, uri)
+            retriever.setDataSource(context, uri)
+            audioExtractor.setDataSource(context, uri, null)
 
             val audioTrackIndex = findTrackIndex(audioExtractor, "audio/")
             val audioFormat = if (audioTrackIndex >= 0) audioExtractor.getTrackFormat(audioTrackIndex) else null
+            val audioMime = audioFormat?.getString(MediaFormat.KEY_MIME).orEmpty()
+            val audioMuxCompatible = audioMime.equals("audio/mp4a-latm", ignoreCase = true) ||
+                audioMime.equals("audio/mpeg", ignoreCase = true)
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, (encW * encH * 5).coerceIn(2_000_000, 14_000_000))
+                setInteger(MediaFormat.KEY_BIT_RATE, (encW * encH * 5).coerceIn(2_500_000, 14_000_000))
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
@@ -137,7 +142,7 @@ object VideoEngine {
                 val timeUs = frameIdx * frameStepUs
                 val rawFrame = retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, encW, encH)
                 if (rawFrame != null) {
-                    val sized = Bitmap.createScaledBitmap(rawFrame, encW, encH, true)
+                    val sized = if (rawFrame.width == encW && rawFrame.height == encH) rawFrame else Bitmap.createScaledBitmap(rawFrame, encW, encH, true)
                     val graded = renderer.renderSync(
                         source = sized,
                         params = params,
@@ -147,7 +152,7 @@ object VideoEngine {
                         lut2 = lut2,
                         timeSec = timeUs / 1_000_000f
                     )
-                    val canvas: Canvas = inputSurface.lockCanvas(null)
+                    val canvas: Canvas = inputSurface.lockHardwareCanvas()
                     try {
                         canvas.drawBitmap(graded, 0f, 0f, null)
                     } finally {
@@ -158,14 +163,13 @@ object VideoEngine {
                     rawFrame.recycle()
                 }
 
-                // Drain encoder packets
                 while (true) {
                     val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 2_000)
                     if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) break
                     if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         if (!muxerStarted) {
                             muxerVideoTrack = muxer.addTrack(encoder.outputFormat)
-                            if (audioFormat != null) {
+                            if (audioMuxCompatible && audioFormat != null) {
                                 muxerAudioTrack = runCatching { muxer.addTrack(audioFormat) }.getOrDefault(-1)
                             }
                             muxer.start()
@@ -194,7 +198,7 @@ object VideoEngine {
                 if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) break
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && !muxerStarted) {
                     muxerVideoTrack = muxer.addTrack(encoder.outputFormat)
-                    if (audioFormat != null) {
+                    if (audioMuxCompatible && audioFormat != null) {
                         muxerAudioTrack = runCatching { muxer.addTrack(audioFormat) }.getOrDefault(-1)
                     }
                     muxer.start()
@@ -213,20 +217,25 @@ object VideoEngine {
                 }
             }
 
-            // Copy original audio track cleanly if present
             if (muxerStarted && muxerAudioTrack >= 0 && audioTrackIndex >= 0) {
                 audioExtractor.selectTrack(audioTrackIndex)
+                audioExtractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 val audioBuf = ByteBuffer.allocate(256 * 1024)
                 val audioInfo = MediaCodec.BufferInfo()
+                var lastPts = -1L
                 while (true) {
                     val sampleSize = audioExtractor.readSampleData(audioBuf, 0)
                     if (sampleSize < 0) break
-                    audioInfo.offset = 0
-                    audioInfo.size = sampleSize
-                    audioInfo.presentationTimeUs = audioExtractor.sampleTime
-                    val isSync = (audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
-                    audioInfo.flags = if (isSync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                    muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                    val pts = audioExtractor.sampleTime
+                    if (pts >= 0L && pts > lastPts) {
+                        audioInfo.offset = 0
+                        audioInfo.size = sampleSize
+                        audioInfo.presentationTimeUs = pts
+                        val isSync = (audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                        audioInfo.flags = if (isSync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                        lastPts = pts
+                    }
                     audioExtractor.advance()
                 }
             }
@@ -270,26 +279,6 @@ object VideoEngine {
             val dst = File(dir, fileName)
             srcFile.copyTo(dst, overwrite = true)
             dst.absolutePath
-        }
-    }
-
-    private fun setDataSource(context: Context, retriever: MediaMetadataRetriever, uri: Uri?) {
-        if (uri == null) {
-            context.resources.openRawResourceFd(R.raw.sample_clip).use { afd ->
-                retriever.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-            }
-        } else {
-            retriever.setDataSource(context, uri)
-        }
-    }
-
-    private fun setExtractorSource(context: Context, extractor: MediaExtractor, uri: Uri?) {
-        if (uri == null) {
-            context.resources.openRawResourceFd(R.raw.sample_clip).use { afd ->
-                extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-            }
-        } else {
-            extractor.setDataSource(context, uri, null)
         }
     }
 

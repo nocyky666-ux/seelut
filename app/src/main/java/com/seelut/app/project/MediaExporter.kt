@@ -4,15 +4,23 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Shader
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -22,49 +30,136 @@ enum class ExportImageFormat(val label: String, val mimeType: String, val ext: S
     WEBP("WebP (95%)", "image/webp", "webp")
 }
 
-data class HistogramData(
-    val r: FloatArray,
-    val g: FloatArray,
-    val b: FloatArray,
-    val luma: FloatArray
-)
+object ThumbnailCache {
+    private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8L).toInt().coerceIn(8 * 1024 * 1024, 40 * 1024 * 1024)) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)?.takeIf { !it.isRecycled }
+
+    fun put(key: String, bitmap: Bitmap) {
+        if (!bitmap.isRecycled) cache.put(key, bitmap)
+    }
+
+    fun invalidatePrefix(prefix: String) {
+        cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) }
+    }
+}
 
 object MediaExporter {
 
-    fun loadOrientedBitmap(context: Context, uri: Uri?, drawableRes: Int, maxDim: Int): Bitmap {
-        if (uri == null) {
-            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-            val raw = BitmapFactory.decodeResource(context.resources, drawableRes, opts)
-            return downscaleIfNeeded(raw, maxDim)
-        }
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        }
-        var sample = 1
-        if (maxDim > 0 && boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-            val longest = max(boundsOpts.outWidth, boundsOpts.outHeight)
-            while (longest / (sample * 2) >= maxDim) {
-                sample *= 2
+    private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "mkv", "webm", "3gp", "avi", "m4v", "mts", "m2ts", "flv")
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "dng", "tiff", "tif")
+
+    fun detectIsVideoMedia(context: Context, uri: Uri, displayName: String?): Boolean {
+        val mime = runCatching { context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US) }.getOrDefault("")
+        if (mime.startsWith("video/")) return true
+        if (mime.startsWith("image/")) return false
+
+        val ext = (displayName ?: uri.lastPathSegment.orEmpty()).substringAfterLast('.', "").lowercase(Locale.US)
+        if (ext in VIDEO_EXTENSIONS) return true
+        if (ext in IMAGE_EXTENSIONS) return false
+
+        // Deep inspect container metadata when extension/MIME are ambiguous (e.g. generic document providers)
+        return runCatching {
+            val ret = MediaMetadataRetriever()
+            try {
+                ret.setDataSource(context, uri)
+                val hasVid = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+                val dur = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                hasVid.equals("yes", ignoreCase = true) || dur > 0L
+            } finally {
+                ret.release()
             }
-        }
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: BitmapFactory.decodeResource(context.resources, drawableRes)
+        }.getOrDefault(false)
+    }
 
-        val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
-            ExifInterface(stream).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL
-            )
-        } ?: ExifInterface.ORIENTATION_NORMAL
+    fun loadUserBitmap(context: Context, uri: Uri?, maxDim: Int): Bitmap? {
+        if (uri == null) return null
+        return runCatching {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
 
-        val rotated = applyExifOrientation(decoded, orientation)
-        return downscaleIfNeeded(rotated, maxDim)
+            var sample = 1
+            if (maxDim > 0) {
+                val longest = max(boundsOpts.outWidth, boundsOpts.outHeight)
+                while (longest / (sample * 2) >= maxDim) sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return null
+
+            val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+
+            val rotated = applyExifOrientation(decoded, orientation)
+            downscaleIfNeeded(rotated, maxDim)
+        }.getOrNull()
+    }
+
+    /**
+     * Generates a clean technical Rec.709 color calibration chart for previewing LUT transforms
+     * before a user selects a personal reference photo.
+     */
+    fun createCalibrationChartBitmap(width: Int = 360, height: Int = 240): Bitmap {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val w = width.toFloat()
+        val h = height.toFloat()
+
+        // Smooth tonal sky-to-warm horizon gradient background
+        paint.shader = LinearGradient(
+            0f, 0f, w, h,
+            intArrayOf(0xFF2B4C7E.toInt(), 0xFF567D9A.toInt(), 0xFFD9986A.toInt(), 0xFF28201E.toInt()),
+            floatArrayOf(0f, 0.38f, 0.72f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = null
+
+        // Color Checker patches (Skin light/dark, Foliage, Sky blue, Cyan, Magenta, Red, Green, Blue, Yellow)
+        val swatches = intArrayOf(
+            0xFFD69F83.toInt(), 0xFF8C5A45.toInt(), 0xFF4F7942.toInt(), 0xFF4277A8.toInt(),
+            0xFF39B5AA.toInt(), 0xFFC44D80.toInt(), 0xFFD63B3B.toInt(), 0xFF4CA64C.toInt(),
+            0xFF3B6FD6.toInt(), 0xFFE3C038.toInt()
+        )
+        val cols = 5
+        val margin = w * 0.08f
+        val gap = w * 0.025f
+        val cellW = (w - margin * 2f - gap * (cols - 1)) / cols
+        val cellH = h * 0.21f
+        for (i in swatches.indices) {
+            val r = i / cols
+            val c = i % cols
+            val x0 = margin + c * (cellW + gap)
+            val y0 = h * 0.16f + r * (cellH + gap)
+            paint.color = swatches[i]
+            canvas.drawRoundRect(x0, y0, x0 + cellW, y0 + cellH, 10f, 10f, paint)
+        }
+
+        // Bottom 11-step Grayscale Exposure Wedge (IRE 0 -> 100)
+        val steps = 11
+        val stepW = (w - margin * 2f) / steps
+        val wedgeTop = h * 0.72f
+        val wedgeBot = h * 0.88f
+        for (i in 0 until steps) {
+            val v = ((i / (steps - 1f)) * 255f).roundToInt().coerceIn(0, 255)
+            paint.color = Color.rgb(v, v, v)
+            canvas.drawRect(margin + i * stepW, wedgeTop, margin + (i + 1) * stepW, wedgeBot, paint)
+        }
+        return bmp
     }
 
     private fun downscaleIfNeeded(bmp: Bitmap, maxDim: Int): Bitmap {
@@ -136,39 +231,5 @@ object MediaExporter {
             MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(format.mimeType), null)
             outFile.absolutePath
         }
-    }
-
-    fun computeHistogram(bitmap: Bitmap): HistogramData {
-        val w = bitmap.width
-        val h = bitmap.height
-        val step = max(1, (w * h) / 40_000)
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        val rBins = IntArray(256)
-        val gBins = IntArray(256)
-        val bBins = IntArray(256)
-        val lBins = IntArray(256)
-        var maxCount = 1
-        var i = 0
-        while (i < pixels.size) {
-            val p = pixels[i]
-            val r = (p ushr 16) and 0xFF
-            val g = (p ushr 8) and 0xFF
-            val b = p and 0xFF
-            val l = (0.2126f * r + 0.7152f * g + 0.0722f * b).roundToInt().coerceIn(0, 255)
-            rBins[r]++
-            gBins[g]++
-            bBins[b]++
-            lBins[l]++
-            maxCount = maxOf(maxCount, rBins[r], gBins[g], bBins[b], lBins[l])
-            i += step
-        }
-        val norm = maxCount.toFloat()
-        return HistogramData(
-            r = FloatArray(256) { rBins[it] / norm },
-            g = FloatArray(256) { gBins[it] / norm },
-            b = FloatArray(256) { bBins[it] / norm },
-            luma = FloatArray(256) { lBins[it] / norm }
-        )
     }
 }

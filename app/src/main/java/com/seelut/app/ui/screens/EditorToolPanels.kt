@@ -8,6 +8,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +33,7 @@ import com.kyant.shapes.Capsule
 import com.seelut.app.R
 import com.seelut.app.color.*
 import com.seelut.app.project.SavedPreset
+import com.seelut.app.project.ThumbnailCache
 import com.seelut.app.ui.glass.*
 import com.seelut.app.ui.theme.LocalSeeLutColors
 import com.seelut.app.ui.theme.SeeLutType
@@ -518,14 +521,12 @@ private fun PeekLutDrawerLutsPanel(
             }
         }
 
-        // Thumbnail LUT cards matching screenshot 205620
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        // Thumbnail LUT cards rendered lazily with LRU cache
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items.forEach { lut ->
+            items(items, key = { it.id }) { lut ->
                 val activeId = if (grade.lutStackEnabled && editingSlot2) grade.lut2Id else grade.lutId
                 val isSelected = lut.id == activeId
                 LutChipThumbCard(
@@ -582,13 +583,15 @@ private fun LutChipThumbCard(
     onClick: () -> Unit
 ) {
     val palette = LocalSeeLutColors.current
-    var thumb by remember(lut.id, baseBitmap) { mutableStateOf<Bitmap?>(null) }
+    val cacheKey = remember(lut.id, baseBitmap?.generationId) { "chip_${lut.id}_${baseBitmap?.generationId ?: 0}" }
+    var thumb by remember(cacheKey) { mutableStateOf(ThumbnailCache.get(cacheKey)) }
 
-    LaunchedEffect(lut.id, baseBitmap) {
+    LaunchedEffect(cacheKey, baseBitmap) {
+        if (thumb != null) return@LaunchedEffect
         val base = baseBitmap ?: return@LaunchedEffect
         thumb = withContext(Dispatchers.Default) {
             val scaled = Bitmap.createScaledBitmap(base, 128, (128f * base.height / base.width.coerceAtLeast(1)).toInt().coerceAtLeast(64), true)
-            if (lut.id == "identity") scaled
+            val result = if (lut.id == "identity") scaled
             else {
                 val out = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
                 NativeColorBridge.gradeBitmap(
@@ -599,6 +602,8 @@ private fun LutChipThumbCard(
                 scaled.recycle()
                 out
             }
+            ThumbnailCache.put(cacheKey, result)
+            result
         }
     }
 
@@ -783,7 +788,10 @@ fun FilmEmulationDrawerContent(
                     LiquidGlassMorphSegmentedPill(
                         labels = listOf("18 fps", "24 fps"),
                         selectedIndex = if (s8.cadenceFps == 18) 0 else 1,
-                        onSelect = { idx -> onGradeChange(grade.copy(super8 = s8.copy(cadenceFps = if (idx == 0) 18 else 24))) },
+                        onSelect = { idx ->
+                            val fps = if (idx == 0) 18 else 24
+                            onGradeChange(grade.copy(super8 = s8.copy(cadenceFps = fps, amount = s8.amount.coerceAtLeast(0.65f))))
+                        },
                         backdrop = backdrop,
                         config = glassConfig,
                         heightDp = 36.dp,
@@ -1086,28 +1094,28 @@ fun PresetsDrawerContent(
         }
 
         val customPresets = presets.filter { !it.isBuiltIn }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (customPresets.isEmpty()) {
-                Box(
-                    Modifier
-                        .width(142.dp)
-                        .height(106.dp)
-                        .padding(end = 4.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    BasicText(
-                        "No presets yet — save the current look to start.",
-                        style = SeeLutType.Caption.copy(color = palette.labelTertiary)
-                    )
+                item(key = "empty_presets") {
+                    Box(
+                        Modifier
+                            .width(142.dp)
+                            .height(106.dp)
+                            .padding(end = 4.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        BasicText(
+                            "No presets yet — save the current look to start.",
+                            style = SeeLutType.Caption.copy(color = palette.labelTertiary)
+                        )
+                    }
                 }
             }
-            presets.forEach { preset ->
+            items(presets, key = { it.id }) { preset ->
                 PresetPreviewCard(
                     preset = preset,
                     baseBitmap = sourceThumb,
@@ -1127,9 +1135,11 @@ private fun PresetPreviewCard(
     onDelete: (() -> Unit)?
 ) {
     val palette = LocalSeeLutColors.current
-    var thumb by remember(preset.id, baseBitmap) { mutableStateOf<Bitmap?>(null) }
+    val cacheKey = remember(preset.id, baseBitmap?.generationId) { "preset_${preset.id}_${baseBitmap?.generationId ?: 0}" }
+    var thumb by remember(cacheKey) { mutableStateOf(ThumbnailCache.get(cacheKey)) }
 
-    LaunchedEffect(preset.id, baseBitmap) {
+    LaunchedEffect(cacheKey, baseBitmap) {
+        if (thumb != null) return@LaunchedEffect
         val base = baseBitmap ?: return@LaunchedEffect
         thumb = withContext(Dispatchers.Default) {
             val scaled = Bitmap.createScaledBitmap(base, 150, (150f * base.height / base.width.coerceAtLeast(1)).toInt().coerceAtLeast(84), true)
@@ -1137,6 +1147,7 @@ private fun PresetPreviewCard(
             val out = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
             NativeColorBridge.gradeBitmap(scaled, out, preset.grade, lut)
             scaled.recycle()
+            ThumbnailCache.put(cacheKey, out)
             out
         }
     }
