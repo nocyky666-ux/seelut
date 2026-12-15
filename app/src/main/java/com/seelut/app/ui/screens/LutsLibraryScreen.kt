@@ -37,6 +37,7 @@ import com.seelut.app.color.Lut3D
 import com.seelut.app.color.NativeColorBridge
 import com.seelut.app.project.LinkedLutFolder
 import com.seelut.app.project.MediaExporter
+import com.seelut.app.project.ThumbnailCache
 import com.seelut.app.ui.glass.*
 import com.seelut.app.ui.theme.LocalSeeLutColors
 import com.seelut.app.ui.theme.SeeLutType
