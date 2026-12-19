@@ -10,3 +10,5 @@ local.properties
 captures/
 .cxx/
 */.cxx/
+rust-core/target/
+app/src/main/jniLibs/

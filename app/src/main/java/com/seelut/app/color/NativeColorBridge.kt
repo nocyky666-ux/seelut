@@ -54,6 +54,19 @@ object NativeColorBridge {
         outLutSize: Int
     ): FloatArray?
 
+    private external fun nativeRasterizeDrawMask(
+        strokeFlat: FloatArray,
+        feather: Float,
+        width: Int,
+        height: Int
+    ): ByteArray?
+
+    private external fun nativeComputeScopes(
+        rgbaBytes: ByteArray,
+        width: Int,
+        height: Int
+    ): FloatArray?
+
     fun gradeBitmap(
         src: Bitmap,
         dst: Bitmap,
@@ -151,8 +164,9 @@ object NativeColorBridge {
         val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
         val layers = params.effectiveMaskLayers()
         val activeDrawLayer = layers.firstOrNull { it.type == MaskShapeType.DRAW }
+        val drawSize = 256
         val drawMaskMap = if (activeDrawLayer != null) {
-            rasterizeDrawMaskAlpha(activeDrawLayer, 128, 128)
+            rasterizeDrawMaskAlpha(activeDrawLayer, drawSize, drawSize)
         } else {
             null
         }
@@ -176,7 +190,7 @@ object NativeColorBridge {
                 if (layers.isNotEmpty()) {
                     var anyWeight = 0f
                     for (layer in layers) {
-                        val w = computeMaskLayerWeight(u, v, aspect, r, g, b, layer, drawMaskMap, 128, 128)
+                        val w = computeMaskLayerWeight(u, v, aspect, r, g, b, layer, drawMaskMap, drawSize, drawSize)
                         anyWeight = max(anyWeight, w)
                         if (w > 1e-4f && !layer.localGrade.isIdentity()) {
                             val local = applyLocalMaskGrade(fr, fg, fb, layer.localGrade)
@@ -268,28 +282,79 @@ object NativeColorBridge {
         return floatArrayOf(nr, ng, nb)
     }
 
+    fun rasterizeDrawMaskRgba(layer: MaskLayer?, w: Int, h: Int): ByteArray {
+        val count = w * h
+        if (layer == null || layer.drawStrokes.isEmpty()) return ByteArray(count * 4)
+        val strokes = layer.drawStrokes
+        if (isNativeLoaded) {
+            val flat = FloatArray(strokes.size * 5)
+            for (i in strokes.indices) {
+                val s = strokes[i]
+                val b = i * 5
+                flat[b] = s.x
+                flat[b + 1] = s.y
+                flat[b + 2] = s.radius
+                flat[b + 3] = if (s.erase) 1f else 0f
+                flat[b + 4] = if (s.newStroke) 1f else 0f
+            }
+            nativeRasterizeDrawMask(flat, layer.feather, w, h)?.let {
+                if (it.size == count * 4) return it
+            }
+        }
+        val alpha = rasterizeDrawMaskAlpha(layer, w, h)
+        val rgba = ByteArray(count * 4)
+        for (i in 0 until count) {
+            val v = (alpha[i] * 255f).roundToInt().coerceIn(0, 255).toByte()
+            rgba[i * 4 + 0] = v
+            rgba[i * 4 + 1] = v
+            rgba[i * 4 + 2] = v
+            rgba[i * 4 + 3] = 255.toByte()
+        }
+        return rgba
+    }
+
+    fun computeScopesNative(rgba: ByteArray, w: Int, h: Int): FloatArray? {
+        if (!isNativeLoaded || w <= 0 || h <= 0 || rgba.size < w * h * 4) return null
+        return runCatching { nativeComputeScopes(rgba, w, h) }.getOrNull()
+    }
+
     fun rasterizeDrawMaskAlpha(layer: MaskLayer, w: Int, h: Int): FloatArray {
         val alpha = FloatArray(w * h)
-        if (layer.drawStrokes.isEmpty()) return alpha
-        val soft = max(layer.feather, 0.05f)
-        for (stroke in layer.drawStrokes) {
-            val rad = max(stroke.radius, 0.015f)
-            val x0 = ((stroke.x - rad) * w).toInt().coerceIn(0, w - 1)
-            val x1 = ((stroke.x + rad) * w).toInt().coerceIn(0, w - 1)
-            val y0 = ((stroke.y - rad) * h).toInt().coerceIn(0, h - 1)
-            val y1 = ((stroke.y + rad) * h).toInt().coerceIn(0, h - 1)
-            for (py in y0..y1) {
+        val strokes = layer.drawStrokes
+        if (strokes.isEmpty() || w <= 0 || h <= 0) return alpha
+        val soft = layer.feather.coerceIn(0.12f, 0.95f)
+        for (idx in strokes.indices) {
+            val s1 = strokes[idx]
+            val rad = max(s1.radius, 0.015f)
+            val (x0, y0) = if (idx > 0 && !s1.newStroke && strokes[idx - 1].erase == s1.erase) {
+                strokes[idx - 1].x to strokes[idx - 1].y
+            } else {
+                s1.x to s1.y
+            }
+            val minX = ((min(x0, s1.x) - rad) * w).toInt().coerceIn(0, w - 1)
+            val maxX = ((max(x0, s1.x) + rad) * w).toInt().coerceIn(0, w - 1)
+            val minY = ((min(y0, s1.y) - rad) * h).toInt().coerceIn(0, h - 1)
+            val maxY = ((max(y0, s1.y) + rad) * h).toInt().coerceIn(0, h - 1)
+            val segDx = s1.x - x0
+            val segDy = s1.y - y0
+            val segLenSq = segDx * segDx + segDy * segDy
+            for (py in minY..maxY) {
                 val vy = (py + 0.5f) / h
-                for (px in x0..x1) {
+                for (px in minX..maxX) {
                     val vx = (px + 0.5f) / w
-                    val dist = hypot(vx - stroke.x, vy - stroke.y) / rad
+                    val t = if (segLenSq > 1e-8f) {
+                        (((vx - x0) * segDx + (vy - y0) * segDy) / segLenSq).coerceIn(0f, 1f)
+                    } else 0f
+                    val cx = x0 + segDx * t
+                    val cy = y0 + segDy * t
+                    val dist = hypot(vx - cx, vy - cy) / rad
                     if (dist <= 1f) {
-                        val falloff = 1f - smoothstep(max(0f, 1f - soft), 1f, dist)
-                        val idx = py * w + px
-                        alpha[idx] = if (stroke.erase) {
-                            (alpha[idx] * (1f - falloff)).coerceIn(0f, 1f)
+                        val falloff = 1f - smootherstep(max(0f, 1f - soft), 1f, dist)
+                        val cell = py * w + px
+                        alpha[cell] = if (s1.erase) {
+                            (alpha[cell] * (1f - falloff)).coerceIn(0f, 1f)
                         } else {
-                            max(alpha[idx], falloff)
+                            max(alpha[cell], falloff)
                         }
                     }
                 }
@@ -323,10 +388,10 @@ object NativeColorBridge {
                 val hsl = rgbToHsl(r, g, b)
                 val q = layer.qualifier
                 val hDist = min(abs(hsl[0] - q.hueCenter), 1f - abs(hsl[0] - q.hueCenter))
-                val soft = max(0.02f, q.softness * 0.25f)
-                val hw = 1f - smoothstep(q.hueWidth * 0.5f, q.hueWidth * 0.5f + soft, hDist)
-                val sw = smoothstep(q.satMin - soft, q.satMin, hsl[1]) * (1f - smoothstep(q.satMax, q.satMax + soft, hsl[1]))
-                val lw = smoothstep(q.lumMin - soft, q.lumMin, hsl[2]) * (1f - smoothstep(q.lumMax, q.lumMax + soft, hsl[2]))
+                val soft = max(0.045f, q.softness * 0.35f)
+                val hw = 1f - smootherstep(q.hueWidth * 0.5f, q.hueWidth * 0.5f + soft, hDist)
+                val sw = smootherstep(q.satMin - soft, q.satMin, hsl[1]) * (1f - smootherstep(q.satMax, q.satMax + soft, hsl[1]))
+                val lw = smootherstep(q.lumMin - soft, q.lumMin, hsl[2]) * (1f - smootherstep(q.lumMax, q.lumMax + soft, hsl[2]))
                 (hw * sw * lw).coerceIn(0f, 1f)
             }
             else -> computeMaskWeight(
@@ -356,23 +421,23 @@ object NativeColorBridge {
         val sa = sin(rad).toFloat()
         val rx = dx * ca + dy * sa
         val ry = -dx * sa + dy * ca
-        val f = max(mask.feather, 0.005f)
+        val f = max(mask.feather, 0.04f)
         val raw = when (mask.type) {
             MaskShapeType.NONE, MaskShapeType.DRAW, MaskShapeType.QUALIFIER -> 1f
             MaskShapeType.CIRCLE -> {
                 val rX = max(mask.radiusX * aspect, 0.01f)
                 val rY = max(mask.radiusY, 0.01f)
                 val dist = hypot(rx / rX, ry / rY)
-                1f - smoothstep(max(0f, 1f - f), 1f + f, dist)
+                1f - smootherstep(max(0f, 1f - f), 1f + f, dist)
             }
-            MaskShapeType.LINEAR -> smoothstep(-f, f, ry)
+            MaskShapeType.LINEAR -> smootherstep(-f, f, ry)
             MaskShapeType.RECT -> {
                 val hW = max(mask.radiusX * aspect, 0.01f)
                 val hH = max(mask.radiusY, 0.01f)
                 val qx = abs(rx) - hW
                 val qy = abs(ry) - hH
                 val sdf = hypot(max(qx, 0f), max(qy, 0f)) + min(max(qx, qy), 0f)
-                1f - smoothstep(-f * 0.5f, f * 0.5f, sdf)
+                1f - smootherstep(-f * 0.65f, f * 0.65f, sdf)
             }
         }
         return if (mask.invert) 1f - raw else raw
@@ -905,8 +970,17 @@ object NativeColorBridge {
     }
 
     private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
-        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        val denom = edge1 - edge0
+        if (abs(denom) < 1e-7f) return if (x >= edge1) 1f else 0f
+        val t = ((x - edge0) / denom).coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
+    }
+
+    private fun smootherstep(edge0: Float, edge1: Float, x: Float): Float {
+        val denom = edge1 - edge0
+        if (abs(denom) < 1e-7f) return if (x >= edge1) 1f else 0f
+        val t = ((x - edge0) / denom).coerceIn(0f, 1f)
+        return t * t * t * (t * (t * 6f - 15f) + 10f)
     }
 
     private fun sampleCurve(curvesRgba: ByteArray, channel: Int, x: Float): Float {

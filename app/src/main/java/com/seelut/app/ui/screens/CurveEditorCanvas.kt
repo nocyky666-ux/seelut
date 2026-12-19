@@ -341,6 +341,9 @@ fun CurveEditorCanvas(
         CurveChannel.BLUE -> Color(0xFF0A84FF)
     }
     var activeIndex by remember { mutableIntStateOf(-1) }
+    val latestPoints by rememberUpdatedState(points)
+    val latestOnChange by rememberUpdatedState(onPointsChange)
+    val latestOnSelect by rememberUpdatedState(onPointSelected)
     val shape = RoundedCornerShape(14.dp)
 
     Box(
@@ -348,53 +351,55 @@ fun CurveEditorCanvas(
             .clip(shape)
             .background(Color(0xFF0A0B0E))
             .border(0.6.dp, palette.hairline, shape)
-            .pointerInput(channel, mode, points) {
+            .pointerInput(channel, mode) {
                 detectTapGestures(
                     onDoubleTap = { pos ->
+                        val cur = latestPoints
                         val nx = (pos.x / size.width).coerceIn(0f, 1f)
                         val ny = (1f - pos.y / size.height).coerceIn(0f, 1f)
-                        val hit = findNearestPoint(points, nx, ny, 0.08f)
+                        val hit = findNearestPoint(cur, nx, ny, 0.08f)
                         if (mode == CurveMode.CUSTOM) {
-                            if (hit > 0 && hit < points.lastIndex) {
-                                onPointsChange(points.toMutableList().apply { removeAt(hit) })
+                            if (hit > 0 && hit < cur.lastIndex) {
+                                latestOnChange(cur.toMutableList().apply { removeAt(hit) })
                             } else if (hit == -1) {
-                                onPointsChange((points + CurvePoint(nx, ny)).sortedBy { it.x })
+                                latestOnChange((cur + CurvePoint(nx, ny)).sortedBy { it.x })
                             }
                         } else if (hit >= 0) {
-                            onPointsChange(points.toMutableList().apply { this[hit] = this[hit].copy(y = 0.5f) })
+                            latestOnChange(cur.toMutableList().apply { this[hit] = this[hit].copy(y = 0.5f) })
                         }
                     },
                     onTap = { pos ->
+                        val cur = latestPoints
                         val nx = (pos.x / size.width).coerceIn(0f, 1f)
                         val ny = (1f - pos.y / size.height).coerceIn(0f, 1f)
-                        val hit = findNearestPoint(points, nx, ny, 0.09f)
+                        val hit = findNearestPoint(cur, nx, ny, 0.09f)
                         if (hit >= 0) {
-                            onPointSelected(hit)
+                            latestOnSelect(hit)
                         } else if (mode == CurveMode.CUSTOM) {
-                            val next = (points + CurvePoint(nx, ny)).sortedBy { it.x }
-                            onPointsChange(next)
-                            onPointSelected(next.indexOfFirst { kotlin.math.abs(it.x - nx) < 1e-3f }.coerceAtLeast(0))
+                            val next = (cur + CurvePoint(nx, ny)).sortedBy { it.x }
+                            latestOnChange(next)
+                            latestOnSelect(next.indexOfFirst { kotlin.math.abs(it.x - nx) < 1e-3f }.coerceAtLeast(0))
                         }
                     }
                 )
             }
-            .pointerInput(channel, mode, points) {
-                var current = points.toMutableList()
+            .pointerInput(channel, mode) {
+                var current = mutableListOf<CurvePoint>()
                 detectDragGestures(
                     onDragStart = { start ->
-                        current = points.toMutableList()
+                        current = latestPoints.toMutableList()
                         val nx = (start.x / size.width).coerceIn(0f, 1f)
                         val ny = (1f - start.y / size.height).coerceIn(0f, 1f)
-                        val nearest = findNearestPoint(current, nx, ny, 0.12f)
+                        val nearest = findNearestPoint(current, nx, ny, 0.14f)
                         if (nearest >= 0) {
                             activeIndex = nearest
-                            onPointSelected(nearest)
+                            latestOnSelect(nearest)
                         } else if (mode == CurveMode.CUSTOM) {
                             current.add(CurvePoint(nx, ny))
                             current.sortBy { it.x }
                             activeIndex = current.indexOfFirst { it.x == nx && it.y == ny }
-                            onPointSelected(activeIndex.coerceAtLeast(0))
-                            onPointsChange(current.toList())
+                            latestOnSelect(activeIndex.coerceAtLeast(0))
+                            latestOnChange(current.toList())
                         }
                     },
                     onDragEnd = { activeIndex = -1 },
@@ -406,7 +411,6 @@ fun CurveEditorCanvas(
                         val nx = (change.position.x / size.width).coerceIn(0f, 1f)
                         val ny = (1f - change.position.y / size.height).coerceIn(0f, 1f)
                         if (mode != CurveMode.CUSTOM) {
-                            // Vertical adjustment for HueVsX / LumVsSat anchor points
                             current[idx] = current[idx].copy(y = ny)
                         } else {
                             val minX = if (idx == 0) 0f else current[idx - 1].x + 0.02f
@@ -418,7 +422,7 @@ fun CurveEditorCanvas(
                             }
                             current[idx] = CurvePoint(clampedX, ny)
                         }
-                        onPointsChange(current.toList())
+                        latestOnChange(current.toList())
                     }
                 )
             }

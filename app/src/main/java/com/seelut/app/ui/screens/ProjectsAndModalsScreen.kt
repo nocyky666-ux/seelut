@@ -139,8 +139,11 @@ fun ProjectsScreen(
                 val leftCol = sortedProjects.filterIndexed { i, _ -> i % 2 == 0 }
                 val rightCol = sortedProjects.filterIndexed { i, _ -> i % 2 == 1 }
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 112.dp, bottom = 128.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 74.dp, bottom = 104.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     val rows = maxOf(leftCol.size, rightCol.size)
@@ -197,7 +200,11 @@ fun ProjectsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f).padding(end = 10.dp)
+            ) {
                 Image(
                     painter = painterResource(R.drawable.seelut_logo),
                     contentDescription = "See LUT",
@@ -209,7 +216,9 @@ fun ProjectsScreen(
                 )
                 BasicText(
                     text = if (batchEditMode) "${selectedBatchIds.size} Selected" else "Projects",
-                    style = SeeLutType.LargeTitle.copy(color = Color.White)
+                    style = SeeLutType.LargeTitle.copy(color = Color.White),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -390,32 +399,40 @@ private fun EmptyProjectsPlaceholder(
         )
         BasicText("No Projects Yet", style = SeeLutType.Title.copy(color = Color.White))
         BasicText(
-            "Import your videos or photos from device storage to start grading with 3D LUTs, wheels, and masks.",
+            "Import your videos or photos from device storage to start grading with Rust-accelerated 3D LUTs, cinema wheels & masks.",
             style = SeeLutType.Body.copy(color = palette.labelSecondary),
             modifier = Modifier.padding(horizontal = 12.dp)
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Box(
                 Modifier
+                    .widthIn(min = 210.dp)
                     .clip(Capsule())
                     .background(palette.accent)
                     .clickable(onClick = onPickVideo)
-                    .padding(horizontal = 16.dp, vertical = 11.dp)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
             ) { BasicText("Import Video", style = SeeLutType.Callout.copy(color = Color.White, fontWeight = FontWeight.SemiBold)) }
-            Box(
-                Modifier
-                    .clip(Capsule())
-                    .background(Color.White.copy(alpha = 0.14f))
-                    .clickable(onClick = onPickImage)
-                    .padding(horizontal = 16.dp, vertical = 11.dp)
-            ) { BasicText("Import Photo", style = SeeLutType.Callout.copy(color = Color.White, fontWeight = FontWeight.Medium)) }
-            Box(
-                Modifier
-                    .clip(Capsule())
-                    .background(Color.White.copy(alpha = 0.10f))
-                    .clickable(onClick = onPickFiles)
-                    .padding(horizontal = 14.dp, vertical = 11.dp)
-            ) { BasicText("Files", style = SeeLutType.Callout.copy(color = Color.White)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier
+                        .clip(Capsule())
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .clickable(onClick = onPickImage)
+                        .padding(horizontal = 18.dp, vertical = 11.dp)
+                ) { BasicText("Import Photo", style = SeeLutType.Callout.copy(color = Color.White, fontWeight = FontWeight.Medium)) }
+                Box(
+                    Modifier
+                        .clip(Capsule())
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .clickable(onClick = onPickFiles)
+                        .padding(horizontal = 18.dp, vertical = 11.dp)
+                ) { BasicText("Files", style = SeeLutType.Callout.copy(color = Color.White)) }
+            }
         }
     }
 }
@@ -747,6 +764,8 @@ fun SettingsModalDialog(
     onGlassConfigChange: (GlassConfig) -> Unit,
     colorAccurateMode: Boolean,
     onToggleColorAccurate: () -> Unit,
+    sfxEnabled: Boolean,
+    onToggleSfx: () -> Unit,
     reduceMotion: Boolean,
     onDeleteAllProjects: () -> Unit,
     onStartInteractiveTour: () -> Unit,
@@ -927,11 +946,26 @@ fun SettingsModalDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             BasicText("Color-Accurate Neutral UI", style = SeeLutType.Callout.copy(color = Color.White))
                             BasicText("Disable tint over chrome while judging footage", style = SeeLutType.Caption.copy(color = palette.labelTertiary))
                         }
                         LiquidGlassSwitch(checked = colorAccurateMode, onCheckedChange = { onToggleColorAccurate() })
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            BasicText("Camera Dial & Shutter SFX", style = SeeLutType.Callout.copy(color = Color.White))
+                            BasicText("Tactile 3D roller ratchet clicks & leaf shutter feedback", style = SeeLutType.Caption.copy(color = palette.labelTertiary))
+                        }
+                        LiquidGlassSwitch(checked = sfxEnabled, onCheckedChange = { onToggleSfx() })
                     }
 
                     // 3. PeekLUT Management & Support Actions (matching screenshot 205554)
@@ -961,7 +995,7 @@ fun SettingsModalDialog(
                         }
                         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.10f)))
                         SettingsActionRow("Copy Engine Diagnostics") {
-                            val info = "See LUT v2.0 • Native C++=${NativeColorBridge.isNativeLoaded} • SDK=${android.os.Build.VERSION.SDK_INT} • Glass=${glassConfig.preset.label} • ReduceMotion=$reduceMotion"
+                            val info = "See LUT v2.1 • Rust Core=${NativeColorBridge.isNativeLoaded} • SDK=${android.os.Build.VERSION.SDK_INT} • Glass=${glassConfig.preset.label} • SFX=$sfxEnabled"
                             clipboard.setText(AnnotatedString(info))
                             Toast.makeText(context, "Diagnostics copied to clipboard", Toast.LENGTH_SHORT).show()
                         }

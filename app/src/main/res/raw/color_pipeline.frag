@@ -279,16 +279,30 @@ vec2 transformSampleUv(vec2 uv, out bool outOfBounds) {
     return clamp(p, 0.0, 1.0);
 }
 
+float smootherstep(float e0, float e1, float x) {
+    float d = e1 - e0;
+    if (abs(d) < 1e-6) return step(e1, x);
+    float t = clamp((x - e0) / d, 0.0, 1.0);
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
 float evalMaskLayerWeight(int idx, vec2 uv, vec3 origRgb) {
     int mType = int(uMaskMeta[idx].x + 0.5);
     if (mType == 0) return 0.0;
-    float f = max(uMaskMeta[idx].y, 0.005);
+    float f = max(uMaskMeta[idx].y, 0.04);
     bool inv = uMaskMeta[idx].z > 0.5;
     float opacity = uMaskMeta[idx].w;
     float raw = 0.0;
 
     if (mType == 4) {
-        raw = texture(uDrawMaskTex, uv).r;
+        vec2 texUv = clamp(uv, 0.0, 1.0);
+        vec2 d = uTexelSize * 0.5;
+        raw = 0.25 * (
+            texture(uDrawMaskTex, texUv + vec2( d.x,  d.y)).r +
+            texture(uDrawMaskTex, texUv + vec2(-d.x,  d.y)).r +
+            texture(uDrawMaskTex, texUv + vec2( d.x, -d.y)).r +
+            texture(uDrawMaskTex, texUv + vec2(-d.x, -d.y)).r
+        );
     } else if (mType == 5) {
         vec3 hsl = rgbToHsl(origRgb);
         float qhC = uMaskQual[idx].x;
@@ -297,11 +311,11 @@ float evalMaskLayerWeight(int idx, vec2 uv, vec3 origRgb) {
         float qsMax = uMaskQual[idx].w;
         float qlMin = uMaskQual2[idx].x;
         float qlMax = uMaskQual2[idx].y;
-        float qSoft = max(0.02, uMaskQual2[idx].z * 0.25);
+        float qSoft = max(0.045, uMaskQual2[idx].z * 0.35);
         float hd = wrapHueDist(hsl.x, qhC);
-        float hw = 1.0 - smoothstep(qhW, qhW + qSoft, hd);
-        float sw = smoothstep(qsMin - qSoft, qsMin, hsl.y) * (1.0 - smoothstep(qsMax, qsMax + qSoft, hsl.y));
-        float lw = smoothstep(qlMin - qSoft, qlMin, hsl.z) * (1.0 - smoothstep(qlMax, qlMax + qSoft, hsl.z));
+        float hw = 1.0 - smootherstep(qhW, qhW + qSoft, hd);
+        float sw = smootherstep(qsMin - qSoft, qsMin, hsl.y) * (1.0 - smootherstep(qsMax, qsMax + qSoft, hsl.y));
+        float lw = smootherstep(qlMin - qSoft, qlMin, hsl.z) * (1.0 - smootherstep(qlMax, qlMax + qSoft, hsl.z));
         raw = clamp(hw * sw * lw, 0.0, 1.0);
     } else {
         float aspect = uMaskAngle[idx].y;
@@ -313,14 +327,14 @@ float evalMaskLayerWeight(int idx, vec2 uv, vec3 origRgb) {
         if (mType == 1) {
             vec2 rad = max(uMaskGeo[idx].zw * vec2(aspect, 1.0), vec2(0.01));
             float dist = length(rot / rad);
-            raw = 1.0 - smoothstep(max(0.0, 1.0 - f), 1.0 + f, dist);
+            raw = 1.0 - smootherstep(max(0.0, 1.0 - f), 1.0 + f, dist);
         } else if (mType == 2) {
-            raw = smoothstep(-f, f, rot.y);
+            raw = smootherstep(-f, f, rot.y);
         } else {
             vec2 halfSz = max(uMaskGeo[idx].zw * vec2(aspect, 1.0), vec2(0.01));
             vec2 q = abs(rot) - halfSz;
             float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-            raw = 1.0 - smoothstep(-f * 0.5, f * 0.5, sdf);
+            raw = 1.0 - smootherstep(-f * 0.65, f * 0.65, sdf);
         }
     }
     float w = inv ? (1.0 - raw) : raw;
@@ -804,7 +818,8 @@ void main() {
             finalCol = mix(baseCol, col, maxW);
         }
         if (uMaskOverlay != 0) {
-            finalCol = mix(finalCol, vec3(0.92, 0.22, 0.24), maxW * 0.36);
+            float softOverlay = smootherstep(0.02, 0.98, maxW) * 0.30;
+            finalCol = mix(finalCol, vec3(0.96, 0.24, 0.28), softOverlay);
         }
     }
 

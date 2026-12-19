@@ -157,7 +157,7 @@ fun ColorToneDrawerContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 276.dp)
+            .heightIn(max = 248.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -677,7 +677,7 @@ fun FilmEmulationDrawerContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 276.dp)
+            .heightIn(max = 248.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -958,7 +958,7 @@ fun OpticalEffectsDrawerContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 276.dp)
+            .heightIn(max = 248.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1062,7 +1062,13 @@ fun PresetsDrawerContent(
     onShowInfo: (String, String) -> Unit
 ) {
     val palette = LocalSeeLutColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 248.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1219,7 +1225,7 @@ fun CropGeometryDrawerContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 264.dp)
+            .heightIn(max = 248.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1292,7 +1298,13 @@ fun ExportLutDrawerContent(
     var cubeSizeIdx by remember { mutableIntStateOf(1) } // 0=33, 1=64 matching 205727
     val cubeSize = if (cubeSizeIdx == 0) 33 else 64
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 248.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         BasicText("Export Filters As LUT", style = SeeLutType.Title.copy(color = Color.White))
 
         if (previewBitmap != null) {

@@ -1,0 +1,16 @@
+[package]
+name = "seelut_color"
+version = "2.1.0"
+edition = "2021"
+description = "Multi-core zero-GC Rust color grading, LUT baking, mask SDF rasterizer, and scopes engine for See LUT"
+
+[lib]
+name = "seelut_color"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

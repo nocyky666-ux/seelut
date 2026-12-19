@@ -208,27 +208,41 @@ void main() {
 
     fun buildProgram(context: Context, useOesVideo: Boolean): GlPipelineProgram {
         val rawFrag = context.resources.openRawResource(R.raw.color_pipeline).bufferedReader().use { it.readText() }
-        val header = if (useOesVideo) {
-            "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\n#define USE_OES_VIDEO 1\n"
+        val headersToTry = if (useOesVideo) {
+            listOf(
+                "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\n#define USE_OES_VIDEO 1\n",
+                "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : enable\n#extension GL_OES_EGL_image_external : enable\n#define USE_OES_VIDEO 1\n"
+            )
         } else {
-            "#version 300 es\n"
+            listOf("#version 300 es\n")
         }
         val vs = compileShader(GLES30.GL_VERTEX_SHADER, STAGE_VERTEX_SHADER)
-        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, header + rawFrag)
-        val program = GLES30.glCreateProgram()
-        GLES30.glAttachShader(program, vs)
-        GLES30.glAttachShader(program, fs)
-        GLES30.glLinkProgram(program)
-        val linkStatus = IntArray(1)
-        GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linkStatus, 0)
-        GLES30.glDeleteShader(vs)
-        GLES30.glDeleteShader(fs)
-        if (linkStatus[0] == 0) {
-            val log = GLES30.glGetProgramInfoLog(program)
-            GLES30.glDeleteProgram(program)
-            throw IllegalStateException("Program link error (oes=$useOesVideo): $log")
+        var lastError: Throwable? = null
+        for (header in headersToTry) {
+            val attempt = runCatching {
+                val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, header + rawFrag)
+                val program = GLES30.glCreateProgram()
+                GLES30.glAttachShader(program, vs)
+                GLES30.glAttachShader(program, fs)
+                GLES30.glLinkProgram(program)
+                val linkStatus = IntArray(1)
+                GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linkStatus, 0)
+                GLES30.glDeleteShader(fs)
+                if (linkStatus[0] == 0) {
+                    val log = GLES30.glGetProgramInfoLog(program)
+                    GLES30.glDeleteProgram(program)
+                    throw IllegalStateException("Program link error (oes=$useOesVideo): $log")
+                }
+                GlPipelineProgram(program)
+            }
+            if (attempt.isSuccess) {
+                GLES30.glDeleteShader(vs)
+                return attempt.getOrThrow()
+            }
+            lastError = attempt.exceptionOrNull()
         }
-        return GlPipelineProgram(program)
+        GLES30.glDeleteShader(vs)
+        throw lastError ?: IllegalStateException("Shader build failed")
     }
 
     private fun compileShader(type: Int, src: String): Int {
@@ -314,22 +328,15 @@ void main() {
     }
 
     fun uploadDrawMaskTexture(texId: Int, layer: MaskLayer?) {
-        val alpha = if (layer != null) NativeColorBridge.rasterizeDrawMaskAlpha(layer, 128, 128) else FloatArray(128 * 128)
-        val rgba = ByteArray(128 * 128 * 4)
-        for (i in 0 until 128 * 128) {
-            val v = (alpha[i] * 255f).roundToInt().coerceIn(0, 255).toByte()
-            rgba[i * 4 + 0] = v
-            rgba[i * 4 + 1] = v
-            rgba[i * 4 + 2] = v
-            rgba[i * 4 + 3] = 255.toByte()
-        }
+        val size = 256
+        val rgba = NativeColorBridge.rasterizeDrawMaskRgba(layer, size, size)
         val buf = ByteBuffer.allocateDirect(rgba.size).order(ByteOrder.nativeOrder()).put(rgba)
         buf.position(0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
         GLES30.glTexImage2D(
             GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
-            128, 128, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf
+            size, size, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf
         )
     }
 

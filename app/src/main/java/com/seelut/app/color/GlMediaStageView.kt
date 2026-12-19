@@ -178,6 +178,8 @@ class GlMediaStageController(private val context: Context) {
             currentPhoto = posterFrame
             if (loadedVideoUri == uri && mediaPlayer != null) {
                 hasReceivedOesFrame = true
+                onVideoMetadataReady?.invoke(durationMs, videoAspect)
+                onPlayStateChanged?.invoke(isPlaying)
                 requestRenderInternal()
                 return@post
             }
@@ -264,21 +266,36 @@ class GlMediaStageController(private val context: Context) {
         var aspect = 16f / 9f
         runCatching {
             val ret = MediaMetadataRetriever()
-            ret.setDataSource(context, uri)
-            val w = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 640
-            val h = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 480
-            val rot = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            ret.release()
-            val uw = if (rot == 90 || rot == 270) h else w
-            val uh = if (rot == 90 || rot == 270) w else h
-            if (uw > 0 && uh > 0) aspect = uw.toFloat() / uh.toFloat()
+            try {
+                try {
+                    ret.setDataSource(context, uri)
+                } catch (_: Throwable) {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        ret.setDataSource(pfd.fileDescriptor)
+                    }
+                }
+                val w = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 640
+                val h = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 480
+                val rot = ret.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val uw = if (rot == 90 || rot == 270) h else w
+                val uh = if (rot == 90 || rot == 270) w else h
+                if (uw > 0 && uh > 0) aspect = uw.toFloat() / uh.toFloat()
+            } finally {
+                runCatching { ret.release() }
+            }
         }
         videoAspect = aspect
 
         val mp = MediaPlayer()
         synchronized(playerLock) { mediaPlayer = mp }
         try {
-            mp.setDataSource(context, uri)
+            try {
+                mp.setDataSource(context, uri)
+            } catch (_: Throwable) {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    mp.setDataSource(pfd.fileDescriptor)
+                } ?: error("Cannot open video stream")
+            }
             mp.setSurface(surf)
             mp.isLooping = true
             val vol = if (muted) 0f else 1f
@@ -472,8 +489,12 @@ class GlMediaStageController(private val context: Context) {
             }
             val key = System.identityHashCode(bmp) xor (bmp.generationId shl 16)
             if (key != cachedPhotoKey && !bmp.isRecycled) {
+                val safeBmp = if (bmp.config == Bitmap.Config.ARGB_8888 &&
+                    (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O || bmp.config != Bitmap.Config.HARDWARE)
+                ) bmp else bmp.copy(Bitmap.Config.ARGB_8888, false)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, photoTex)
-                GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0)
+                GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, safeBmp, 0)
+                if (safeBmp !== bmp) safeBmp.recycle()
                 cachedPhotoKey = key
             }
             System.arraycopy(GlShaderHelpers.IDENTITY_MATRIX, 0, combinedMatrix, 0, 16)

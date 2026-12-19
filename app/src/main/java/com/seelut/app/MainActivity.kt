@@ -29,6 +29,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.seelut.app.R
+import com.seelut.app.audio.CameraSoundEngine
 import com.seelut.app.color.*
 import com.seelut.app.project.*
 import com.seelut.app.ui.glass.LiquidGlassTabBar
@@ -86,6 +88,7 @@ private fun SeeLutRootApp() {
     var rootTab by remember { mutableIntStateOf(0) } // 0 = Projects, 1 = LUTs
     var glassConfig by remember { mutableStateOf(repo.loadGlassConfig()) }
     var appPrefs by remember { mutableStateOf(repo.loadAppPrefs()) }
+    CameraSoundEngine.enabled = appPrefs.sfxEnabled
     var colorAccurateMode by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
     var showInteractiveTour by remember { mutableStateOf(false) }
@@ -413,7 +416,10 @@ private fun SeeLutRootApp() {
                     }
                 }
                 statusMessage = res.fold(
-                    onSuccess = { "Exported ${lutToWrite.size}³ .cube + added to My LUTs" },
+                    onSuccess = {
+                        CameraSoundEngine.playShutterSnap()
+                        "Exported ${lutToWrite.size}³ .cube + added to My LUTs"
+                    },
                     onFailure = { "Cube save failed: ${it.message}" }
                 )
             }
@@ -523,7 +529,10 @@ private fun SeeLutRootApp() {
                             MediaExporter.saveImageToGallery(context, graded, fmt, "SeeLUT")
                         }
                         statusMessage = res.fold(
-                            onSuccess = { "Saved to Pictures: $it" },
+                            onSuccess = {
+                                CameraSoundEngine.playShutterSnap()
+                                "Saved to Pictures: $it"
+                            },
                             onFailure = { "Export error: ${it.message}" }
                         )
                     }
@@ -547,7 +556,10 @@ private fun SeeLutRootApp() {
                         }
                         exportProgress = null
                         statusMessage = res.fold(
-                            onSuccess = { "Video saved: $it" },
+                            onSuccess = {
+                                CameraSoundEngine.playShutterSnap()
+                                "Video saved: $it"
+                            },
                             onFailure = { "Export failed: ${it.message}" }
                         )
                     }
@@ -563,7 +575,10 @@ private fun SeeLutRootApp() {
                             MediaExporter.saveImageToGallery(context, graded, ExportImageFormat.PNG, "SeeLUT")
                         }
                         statusMessage = res.fold(
-                            onSuccess = { "Saved frame still: $it" },
+                            onSuccess = {
+                                CameraSoundEngine.playShutterSnap()
+                                "Saved frame still: $it"
+                            },
                             onFailure = { "Still save error: ${it.message}" }
                         )
                     }
@@ -597,7 +612,7 @@ private fun SeeLutRootApp() {
                 onBack = ::closeEditorAndSave,
                 onChangeMedia = {
                     replacingMediaInEditor = true
-                    lutOrMediaPicker.launch(arrayOf("image/*", "video/*"))
+                    lutOrMediaPicker.launch(arrayOf("*/*"))
                 },
                 onOpenSettings = { showSettingsModal = true },
                 showMaskOverlayTint = showMaskOverlayTint,
@@ -722,7 +737,7 @@ private fun SeeLutRootApp() {
                                     } else {
                                         pendingLutForNextImport = lut
                                         Toast.makeText(context, "Select a photo or video to apply ${lut.title}", Toast.LENGTH_SHORT).show()
-                                        lutOrMediaPicker.launch(arrayOf("image/*", "video/*"))
+                                        lutOrMediaPicker.launch(arrayOf("*/*"))
                                     }
                                 },
                                 onImportLutFile = { lutOrMediaPicker.launch(arrayOf("*/*")) },
@@ -783,6 +798,13 @@ private fun SeeLutRootApp() {
                 },
                 colorAccurateMode = colorAccurateMode,
                 onToggleColorAccurate = { colorAccurateMode = !colorAccurateMode },
+                sfxEnabled = appPrefs.sfxEnabled,
+                onToggleSfx = {
+                    val next = appPrefs.copy(sfxEnabled = !appPrefs.sfxEnabled)
+                    appPrefs = next
+                    CameraSoundEngine.enabled = next.sfxEnabled
+                    repo.saveAppPrefs(next)
+                },
                 reduceMotion = reduceMotion,
                 onDeleteAllProjects = {
                     scope.launch {

@@ -60,6 +60,24 @@ object ScopesComputer {
     fun computeFromRgba(rgba: ByteArray, w: Int, h: Int): ScopesData {
         if (w <= 0 || h <= 0 || rgba.size < w * h * 4) return ScopesData()
 
+        NativeColorBridge.computeScopesNative(rgba, w, h)?.let { flat ->
+            if (flat.size >= 6400) {
+                var off = 0
+                fun take(len: Int): FloatArray = FloatArray(len) { flat[off++] }
+                return ScopesData(
+                    histLuma = take(64),
+                    histRed = take(64),
+                    histGreen = take(64),
+                    histBlue = take(64),
+                    waveLuma = take(48 * 32),
+                    paradeRed = take(24 * 32),
+                    paradeGreen = take(24 * 32),
+                    paradeBlue = take(24 * 32),
+                    vectorscope = take(48 * 48)
+                )
+            }
+        }
+
         val lRaw = IntArray(64)
         val rRaw = IntArray(64)
         val gRaw = IntArray(64)

@@ -58,8 +58,8 @@ import com.kyant.backdrop.effects.colorControls
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
-import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
+import com.seelut.app.audio.CameraSoundEngine
 import com.seelut.app.ui.theme.LocalSeeLutColors
 import com.seelut.app.ui.theme.SeeLutType
 import kotlinx.coroutines.launch
@@ -263,6 +263,7 @@ fun LiquidGlassIconCircleButton(
                 role = Role.Button,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    CameraSoundEngine.playApertureDetent()
                     onClick()
                 }
             ),
@@ -303,16 +304,16 @@ fun LiquidGlassActionCapsule(
 
     Row(
         modifier = modifier
-            .height(46.dp)
+            .height(44.dp)
             .liquidGlassSurface(
                 backdrop = backdrop,
                 config = config,
                 shape = { Capsule() },
                 colorAccurateMode = colorAccurateMode
             )
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        horizontalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         actions.forEach { item ->
             val interaction = remember { MutableInteractionSource() }
@@ -330,7 +331,7 @@ fun LiquidGlassActionCapsule(
             }
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(38.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -344,6 +345,7 @@ fun LiquidGlassActionCapsule(
                         role = Role.Button,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            CameraSoundEngine.playDialTick()
                             item.onClick()
                         }
                     ),
@@ -353,7 +355,7 @@ fun LiquidGlassActionCapsule(
                     painter = painterResource(item.iconRes),
                     contentDescription = item.contentDescription,
                     colorFilter = ColorFilter.tint(tint),
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
@@ -827,6 +829,7 @@ fun LiquidGlassToolChip(
                 role = Role.Button,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    CameraSoundEngine.playDialTick(1.06f)
                     onClick()
                 }
             )
@@ -879,6 +882,10 @@ fun LiquidGlassSlider(
     var isDragging by remember { mutableStateOf(false) }
     var currentVal by remember { mutableFloatStateOf(value) }
     currentVal = value
+    val latestRange by rememberUpdatedState(valueRange)
+    val latestDefault by rememberUpdatedState(defaultValue)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    var lastDetentBucket by remember { mutableIntStateOf(-1) }
 
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f)
     val progress = ((value - valueRange.start) / span).coerceIn(0f, 1f)
@@ -954,29 +961,43 @@ fun LiquidGlassSlider(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(valueRange, defaultValue) {
+                    .pointerInput(Unit) {
                         detectTapGestures(
                             onDoubleTap = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onValueChange(defaultValue)
+                                CameraSoundEngine.playApertureDetent()
+                                latestOnValueChange(latestDefault)
                             },
                             onTap = { pos ->
+                                val r = latestRange
+                                val s = (r.endInclusive - r.start).coerceAtLeast(1e-5f)
                                 val norm = ((pos.x - thumbSizePx * 0.5f) / usablePx).coerceIn(0f, 1f)
-                                onValueChange(valueRange.start + norm * span)
+                                CameraSoundEngine.playDialTick()
+                                latestOnValueChange(r.start + norm * s)
                             }
                         )
                     }
-                    .pointerInput(valueRange) {
+                    .pointerInput(Unit) {
                         detectHorizontalDragGestures(
-                            onDragStart = { isDragging = true },
+                            onDragStart = {
+                                isDragging = true
+                                lastDetentBucket = -1
+                            },
                             onDragEnd = { isDragging = false },
                             onDragCancel = { isDragging = false },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
-                                val deltaVal = (dragAmount / usablePx) * span
-                                val next = (currentVal + deltaVal).coerceIn(valueRange.start, valueRange.endInclusive)
+                                val r = latestRange
+                                val s = (r.endInclusive - r.start).coerceAtLeast(1e-5f)
+                                val deltaVal = (dragAmount / usablePx) * s
+                                val next = (currentVal + deltaVal).coerceIn(r.start, r.endInclusive)
                                 currentVal = next
-                                onValueChange(next)
+                                val bucket = (((next - r.start) / s) * 20f).roundToInt()
+                                if (bucket != lastDetentBucket) {
+                                    lastDetentBucket = bucket
+                                    CameraSoundEngine.playDialTick(0.95f + (bucket / 20f) * 0.2f)
+                                }
+                                latestOnValueChange(next)
                             }
                         )
                     }

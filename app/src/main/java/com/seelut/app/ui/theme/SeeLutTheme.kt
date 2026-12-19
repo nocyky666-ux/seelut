@@ -6,6 +6,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
@@ -20,6 +21,8 @@ data class SeeLutColors(
     val hairline: Color,
     val accent: Color,
     val coralAccent: Color,
+    val brassAmber: Color,
+    val cinemaRed: Color,
     val destructive: Color,
     val neutralMatteCanvas: Color,
     val isColorAccurate: Boolean
@@ -35,6 +38,8 @@ val DarkStudioColors = SeeLutColors(
     hairline = Color.White.copy(alpha = 0.14f),
     accent = Color(0xFF1FB6FF),
     coralAccent = Color(0xFFE05263),
+    brassAmber = Color(0xFFF5B041),
+    cinemaRed = Color(0xFFE03E36),
     destructive = Color(0xFFFF453A),
     neutralMatteCanvas = Color(0xFF000000),
     isColorAccurate = false
@@ -50,6 +55,8 @@ val ColorAccurateColors = SeeLutColors(
     hairline = Color.White.copy(alpha = 0.16f),
     accent = Color(0xFF1FB6FF),
     coralAccent = Color(0xFFE05263),
+    brassAmber = Color(0xFFF5B041),
+    cinemaRed = Color(0xFFE03E36),
     destructive = Color(0xFFFF453A),
     neutralMatteCanvas = Color(0xFF808080),
     isColorAccurate = true
@@ -65,6 +72,7 @@ object SeeLutType {
     val Callout = TextStyle(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
     val Footnote = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal)
     val Caption = TextStyle(fontSize = 11.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
+    val MonoTelemetry = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium)
 }
 
 @Composable

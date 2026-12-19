@@ -143,12 +143,15 @@ class ColorMathAndCurveTest {
         val drawLayer = MaskLayer(
             id = "d1",
             type = MaskShapeType.DRAW,
-            drawStrokes = listOf(MaskStrokePoint(0.5f, 0.5f, radius = 0.15f))
+            drawStrokes = listOf(
+                MaskStrokePoint(0.2f, 0.5f, radius = 0.08f, newStroke = true),
+                MaskStrokePoint(0.8f, 0.5f, radius = 0.08f, newStroke = false)
+            )
         )
         val map = NativeColorBridge.rasterizeDrawMaskAlpha(drawLayer, 64, 64)
         val centerAlpha = map[32 * 64 + 32]
         val cornerAlpha = map[0]
-        assertTrue("Draw center weight should be > 0.9, was $centerAlpha", centerAlpha > 0.9f)
+        assertTrue("Continuous capsule draw midpoint should be > 0.9, was $centerAlpha", centerAlpha > 0.9f)
         assertTrue("Draw corner weight should be < 0.05, was $cornerAlpha", cornerAlpha < 0.05f)
 
         val qualLayer = MaskLayer(

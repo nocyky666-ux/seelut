@@ -22,52 +22,35 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android 37.2 platform, build-tools 37.0.0, NDK, and CMake
+      - name: Install Android 37.2 platform, build-tools 37.0.0, and NDK 27.2
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
           echo "Using sdkmanager: $SDKMANAGER (ANDROID_HOME=$SDK_ROOT)"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;37.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;37.0.0" "ndk;27.2.12479018"
 
-      - name: Verify C++ NDK color core accuracy test
+      - name: Run Rust unit tests & build Android JNI libraries
         run: |
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/color_core.cpp -x c++ - -o /tmp/test_color_core <<'EOF'
-          #include "color_core.h"
-          #include <cassert>
-          #include <cmath>
-          #include <iostream>
-          #include <vector>
-          int main() {
-              seelut::BasicGradeParams params;
-              seelut::initIdentityCurves(params);
-              const int N = 33;
-              std::vector<float> idLut(N * N * N * 3);
-              for (int b = 0; b < N; ++b)
-                  for (int g = 0; g < N; ++g)
-                      for (int r = 0; r < N; ++r) {
-                          int idx = ((b * N + g) * N + r) * 3;
-                          idLut[idx + 0] = r / float(N - 1);
-                          idLut[idx + 1] = g / float(N - 1);
-                          idLut[idx + 2] = b / float(N - 1);
-                      }
-              int maxDelta = 0;
-              for (int r = 0; r <= 255; r += 5)
-                  for (int g = 0; g <= 255; g += 5)
-                      for (int b = 0; b <= 255; b += 5) {
-                          uint8_t src[4] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
-                          uint8_t dst[4] = {};
-                          seelut::gradeRgba8(src, dst, 1, params, idLut.data(), N);
-                          maxDelta = std::max(maxDelta, std::abs(int(dst[0]) - r));
-                          maxDelta = std::max(maxDelta, std::abs(int(dst[1]) - g));
-                          maxDelta = std::max(maxDelta, std::abs(int(dst[2]) - b));
-                      }
-              std::cout << "C++ Identity LUT max delta: " << maxDelta << std::endl;
-              assert(maxDelta <= 1);
-              return 0;
-          }
-          EOF
-          /tmp/test_color_core
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo test --lib --manifest-path rust-core/Cargo.toml
+          NDK_BIN="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android28-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi28-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android28-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_AR="$NDK_BIN/llvm-ar"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_AR="$NDK_BIN/llvm-ar"
+
+          cargo build --release --manifest-path rust-core/Cargo.toml --target aarch64-linux-android
+          cargo build --release --manifest-path rust-core/Cargo.toml --target armv7-linux-androideabi
+          cargo build --release --manifest-path rust-core/Cargo.toml --target x86_64-linux-android
+
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a app/src/main/jniLibs/x86_64
+          cp rust-core/target/aarch64-linux-android/release/libseelut_color.so app/src/main/jniLibs/arm64-v8a/libseelut_color.so
+          cp rust-core/target/armv7-linux-androideabi/release/libseelut_color.so app/src/main/jniLibs/armeabi-v7a/libseelut_color.so
+          cp rust-core/target/x86_64-linux-android/release/libseelut_color.so app/src/main/jniLibs/x86_64/libseelut_color.so
+          ls -lh app/src/main/jniLibs/*/libseelut_color.so
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4

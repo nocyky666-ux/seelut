@@ -136,8 +136,11 @@ fun LutsLibraryScreen(
             }
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 110.dp, bottom = 148.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 74.dp, bottom = 108.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 // 1. Preview Section (matching screenshot 205558)

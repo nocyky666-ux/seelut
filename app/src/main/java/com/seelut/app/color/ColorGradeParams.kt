@@ -57,7 +57,13 @@ enum class MaskShapeType(val id: Int, val label: String) {
     QUALIFIER(5, "HSL Qualifier")
 }
 
-data class MaskStrokePoint(val x: Float, val y: Float, val radius: Float = 0.06f, val erase: Boolean = false)
+data class MaskStrokePoint(
+    val x: Float,
+    val y: Float,
+    val radius: Float = 0.06f,
+    val erase: Boolean = false,
+    val newStroke: Boolean = false
+)
 
 data class MaskQualifierParams(
     val hueCenter: Float = 0.55f,

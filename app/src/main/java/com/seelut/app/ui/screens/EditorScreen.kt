@@ -29,16 +29,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -48,6 +53,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.shapes.Capsule
 import com.seelut.app.R
+import com.seelut.app.audio.CameraSoundEngine
 import com.seelut.app.color.*
 import com.seelut.app.project.ExportImageFormat
 import com.seelut.app.project.MediaExporter
@@ -139,34 +145,66 @@ fun EditorScreen(
     var brushSize by remember { mutableFloatStateOf(0.06f) }
     val selectedMask = maskLayers.firstOrNull { it.id == selectedMaskId } ?: maskLayers.firstOrNull()
 
+    val density = LocalDensity.current
+    var topOverlayHeightPx by remember { mutableIntStateOf(0) }
+    var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
+    val measuredTopDp = with(density) { topOverlayHeightPx.toDp() }
+    val measuredBottomDp = with(density) { bottomOverlayHeightPx.toDp() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.baseBackground)
     ) {
-        // LAYER 1 (captured by sibling Clear Liquid Glass overlays): Media Stage + subtle top optical light
+        // LAYER 1 (captured by sibling Clear Liquid Glass overlays): Cinema Viewfinder + Media Stage
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .layerBackdrop(stageBackdrop)
         ) {
-            // Centered Preview Media Stage matching screenshot 205607
-            Box(
+            if (!colorAccurateMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(palette.accent.copy(alpha = 0.08f), Color.Transparent)
+                            )
+                        )
+                )
+            }
+
+            // Centered Preview Media Stage strictly fitted inside measured top..bottom safe bounds (0 overlap)
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(top = 86.dp, bottom = if (isVideo) 220.dp else 168.dp),
+                    .padding(
+                        top = measuredTopDp + 4.dp,
+                        bottom = measuredBottomDp + 6.dp,
+                        start = 6.dp,
+                        end = 6.dp
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 val safeAspect = mediaAspect.coerceIn(0.45f, 2.4f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(safeAspect)
-                ) {
+                val availAspect = (maxWidth.value / maxHeight.value.coerceAtLeast(1f)).coerceIn(0.2f, 5f)
+                val stageSizeModifier = if (safeAspect >= availAspect) {
+                    Modifier.fillMaxWidth().aspectRatio(safeAspect)
+                } else {
+                    Modifier.fillMaxHeight().aspectRatio(safeAspect, matchHeightConstraintsFirst = true)
+                }
+                Box(modifier = stageSizeModifier) {
                     GlMediaStageSurface(
                         controller = stageController,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Subtle tactile Leica / Cinema camera viewfinder reticle corner brackets
+                    ViewfinderCornerBrackets(
+                        accentColor = if (isPlaying) palette.cinemaRed else palette.brassAmber.copy(alpha = 0.72f),
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -202,86 +240,108 @@ fun EditorScreen(
             }
         }
 
-        // LAYER 2: Top Floating Clear Liquid Glass Toolbar (`<-` left + `[Undo, Compare, Save, ...]` + `Share` right)
-        Row(
+        // LAYER 2: Top Floating Clear Liquid Glass Toolbar (`<-` left + `[Undo, Compare, Save, More]` + `Export` right)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LiquidGlassIconCircleButton(
-                iconRes = R.drawable.ic_back,
-                contentDescription = "Back to Projects",
-                backdrop = stageBackdrop,
-                config = glassConfig,
-                onClick = onBack,
-                colorAccurateMode = colorAccurateMode,
-                reduceMotion = reduceMotion
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                LiquidGlassActionCapsule(
-                    actions = listOf(
-                        CapsuleActionItem(R.drawable.ic_undo, "Undo", enabled = canUndo) { onUndo() },
-                        CapsuleActionItem(R.drawable.ic_compare, "Before / After Split", isActive = splitEnabled) { onToggleSplit() },
-                        CapsuleActionItem(R.drawable.ic_bookmark_add, "Save Preset") { showSavePresetPrompt = true },
-                        CapsuleActionItem(R.drawable.ic_more, "More Options", isActive = showMorePopover) { showMorePopover = !showMorePopover }
-                    ),
-                    backdrop = stageBackdrop,
-                    config = glassConfig,
-                    colorAccurateMode = colorAccurateMode,
-                    reduceMotion = reduceMotion
-                )
-
-                LiquidGlassIconCircleButton(
-                    iconRes = R.drawable.ic_export,
-                    contentDescription = "Export Media",
-                    backdrop = stageBackdrop,
-                    config = glassConfig,
-                    onClick = { showExportDialog = true },
-                    colorAccurateMode = colorAccurateMode,
-                    reduceMotion = reduceMotion
-                )
-            }
-        }
-
-        // Floating Live Scope Overlay Top-Right (matching screenshot 205607)
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 64.dp, end = 14.dp),
-            horizontalAlignment = Alignment.End,
+                .onSizeChanged { topOverlayHeightPx = it.height }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FloatingScopeWidget(
-                scopes = scopes,
-                mode = scopeMode,
-                onCycleMode = onCycleScopeMode
-            )
-            if (statusMessage != null) {
-                Box(
-                    Modifier
-                        .clip(Capsule())
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .border(0.6.dp, palette.accent.copy(alpha = 0.65f), Capsule())
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    BasicText(statusMessage, style = SeeLutType.Caption.copy(color = Color.White))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LiquidGlassIconCircleButton(
+                    iconRes = R.drawable.ic_back,
+                    contentDescription = "Back to Projects",
+                    backdrop = stageBackdrop,
+                    config = glassConfig,
+                    sizeDp = 44.dp,
+                    iconSizeDp = 19.dp,
+                    onClick = onBack,
+                    colorAccurateMode = colorAccurateMode,
+                    reduceMotion = reduceMotion
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LiquidGlassActionCapsule(
+                        actions = listOf(
+                            CapsuleActionItem(R.drawable.ic_undo, "Undo", enabled = canUndo) { onUndo() },
+                            CapsuleActionItem(R.drawable.ic_compare, "Before / After Split", isActive = splitEnabled) { onToggleSplit() },
+                            CapsuleActionItem(R.drawable.ic_bookmark_add, "Save Preset") { showSavePresetPrompt = true },
+                            CapsuleActionItem(R.drawable.ic_more, "More Options", isActive = showMorePopover) { showMorePopover = !showMorePopover }
+                        ),
+                        backdrop = stageBackdrop,
+                        config = glassConfig,
+                        colorAccurateMode = colorAccurateMode,
+                        reduceMotion = reduceMotion
+                    )
+
+                    LiquidGlassIconCircleButton(
+                        iconRes = R.drawable.ic_export,
+                        contentDescription = "Export Media",
+                        backdrop = stageBackdrop,
+                        config = glassConfig,
+                        sizeDp = 44.dp,
+                        iconSizeDp = 19.dp,
+                        onClick = { showExportDialog = true },
+                        colorAccurateMode = colorAccurateMode,
+                        reduceMotion = reduceMotion
+                    )
                 }
             }
-        }
 
-        // Interactive Tour Banner if active
-        if (showTour) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 66.dp, start = 16.dp, end = 16.dp)
+            // Non-overlapping Scope + Retro Camera Lens Telemetry + Status Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(Capsule())
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.16f), Capsule())
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isPlaying) palette.cinemaRed else palette.brassAmber)
+                        )
+                        BasicText(
+                            text = if (isVideo) "CINE ${if (isPlaying) "REC" else "STBY"} • ${grade.lutName ?: "LOG"}" else "35MM • ${grade.lutName ?: "RAW"}",
+                            style = SeeLutType.MonoTelemetry.copy(color = Color.White.copy(alpha = 0.90f))
+                        )
+                    }
+                    if (statusMessage != null) {
+                        Box(
+                            Modifier
+                                .clip(Capsule())
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .border(0.6.dp, palette.accent.copy(alpha = 0.65f), Capsule())
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            BasicText(statusMessage, style = SeeLutType.Caption.copy(color = Color.White))
+                        }
+                    }
+                }
+
+                FloatingScopeWidget(
+                    scopes = scopes,
+                    mode = scopeMode,
+                    onCycleMode = onCycleScopeMode
+                )
+            }
+
+            if (showTour) {
                 StudioCard(
                     backdrop = stageBackdrop,
                     config = glassConfig,
@@ -298,7 +358,8 @@ fun EditorScreen(
                     }
                     BasicText(
                         "• Tap top Scope to cycle Histogram, Parade, Waveform & Vectorscope.\n" +
-                            "• Tap category icons below: Color & Tone, Film, Effects, Presets, Masks, Crop, and 3D LUT Cube Export.",
+                            "• Spin the 3D roller beside the Color Wheel for tactile Luma stops.\n" +
+                            "• Tap category icons below: Color & Tone, Film, Effects, Presets, Masks, Crop & 3D LUT.",
                         style = SeeLutType.Caption.copy(color = Color.White)
                     )
                 }
@@ -311,6 +372,7 @@ fun EditorScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .onSizeChanged { bottomOverlayHeightPx = it.height }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -670,16 +732,22 @@ fun EditorScreen(
         ExportModalSheet(
             isVideo = isVideo,
             exportProgress = exportProgress,
-            onExportVideo = { onExportVideo() },
+            onExportVideo = {
+                CameraSoundEngine.playShutterSnap()
+                onExportVideo()
+            },
             onExportVideoStill = {
+                CameraSoundEngine.playShutterSnap()
                 showExportDialog = false
                 onExportVideoStill()
             },
             onExportImage = { fmt ->
+                CameraSoundEngine.playShutterSnap()
                 showExportDialog = false
                 onExportImage(fmt)
             },
             onExportCube33 = {
+                CameraSoundEngine.playShutterSnap()
                 showExportDialog = false
                 onExportCube(33)
             },
@@ -759,21 +827,23 @@ private fun VideoPlaybackGlassBar(
 
         val total = durationMs.coerceAtLeast(1L).toFloat()
         val frac = (positionMs / total).coerceIn(0f, 1f)
+        val latestDurationMs by rememberUpdatedState(durationMs)
+        val latestOnSeekMs by rememberUpdatedState(onSeekMs)
         Box(
             modifier = Modifier
                 .weight(1f)
-                .height(24.dp)
-                .pointerInput(durationMs) {
+                .height(26.dp)
+                .pointerInput(Unit) {
                     detectTapGestures { pos ->
                         val f = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onSeekMs((f * durationMs).toLong())
+                        latestOnSeekMs((f * latestDurationMs).toLong())
                     }
                 }
-                .pointerInput(durationMs) {
+                .pointerInput(Unit) {
                     detectHorizontalDragGestures { change, _ ->
                         change.consume()
                         val f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onSeekMs((f * durationMs).toLong())
+                        latestOnSeekMs((f * latestDurationMs).toLong())
                     }
                 },
             contentAlignment = Alignment.CenterStart
@@ -811,6 +881,28 @@ private fun formatMmSs(ms: Long): String {
 }
 
 @Composable
+private fun ViewfinderCornerBrackets(accentColor: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val len = 14.dp.toPx()
+        val pad = 6.dp.toPx()
+        val strokeW = 1.3.dp.toPx()
+        val c = Color.White.copy(alpha = 0.52f)
+        val w = size.width
+        val h = size.height
+        // Top-left & Top-right
+        drawLine(c, Offset(pad, pad), Offset(pad + len, pad), strokeWidth = strokeW, cap = StrokeCap.Round)
+        drawLine(c, Offset(pad, pad), Offset(pad, pad + len), strokeWidth = strokeW, cap = StrokeCap.Round)
+        drawLine(accentColor, Offset(w - pad, pad), Offset(w - pad - len, pad), strokeWidth = strokeW, cap = StrokeCap.Round)
+        drawLine(accentColor, Offset(w - pad, pad), Offset(w - pad, pad + len), strokeWidth = strokeW, cap = StrokeCap.Round)
+        // Bottom-left & Bottom-right
+        drawLine(c, Offset(pad, h - pad), Offset(pad + len, h - pad), strokeWidth = strokeW, cap = StrokeCap.Round)
+        drawLine(c, Offset(pad, h - pad), Offset(pad, h - pad - len), strokeWidth = strokeW, cap = StrokeCap.Round)
+        drawLine(c, Offset(w - pad, h - pad), Offset(w - pad - len, h - pad), strokeWidth = strokeW, cap = StrokeCap.Round)
+        drawLine(c, Offset(w - pad, h - pad), Offset(w - pad, h - pad - len), strokeWidth = strokeW, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
 private fun InteractiveMaskOverlay(
     layer: MaskLayer,
     brushSize: Float,
@@ -819,60 +911,92 @@ private fun InteractiveMaskOverlay(
 ) {
     val palette = LocalSeeLutColors.current
     var dragMode by remember { mutableIntStateOf(0) } // 0=center move, 1=rim resize/rotate
+    var liveBrushNorm by remember { mutableStateOf<Offset?>(null) }
+
+    val latestLayer by rememberUpdatedState(layer)
+    val latestBrushSize by rememberUpdatedState(brushSize)
+    val latestBrushErase by rememberUpdatedState(brushEraseMode)
+    val latestOnUpdate by rememberUpdatedState(onUpdateLayer)
 
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(layer.id, layer.type, brushSize, brushEraseMode, layer) {
+            .pointerInput(layer.id, layer.type) {
+                var isFirstSeg = true
                 detectDragGestures(
                     onDragStart = { start ->
-                        if (layer.type == MaskShapeType.LINEAR || layer.type == MaskShapeType.CIRCLE || layer.type == MaskShapeType.RECT) {
-                            val w = size.width.coerceAtLeast(1).toFloat()
-                            val h = size.height.coerceAtLeast(1).toFloat()
-                            val distFromCenter = hypot((start.x / w - layer.centerX), (start.y / h - layer.centerY))
+                        isFirstSeg = true
+                        val cur = latestLayer
+                        val w = size.width.coerceAtLeast(1).toFloat()
+                        val h = size.height.coerceAtLeast(1).toFloat()
+                        if (cur.type == MaskShapeType.DRAW) {
+                            val nx = (start.x / w).coerceIn(0f, 1f)
+                            val ny = (start.y / h).coerceIn(0f, 1f)
+                            liveBrushNorm = Offset(nx, ny)
+                            val pt = MaskStrokePoint(
+                                x = nx,
+                                y = ny,
+                                radius = latestBrushSize,
+                                erase = latestBrushErase,
+                                newStroke = true
+                            )
+                            latestOnUpdate(cur.copy(drawStrokes = (cur.drawStrokes + pt).takeLast(450)))
+                            isFirstSeg = false
+                        } else if (cur.type == MaskShapeType.LINEAR || cur.type == MaskShapeType.CIRCLE || cur.type == MaskShapeType.RECT) {
+                            val distFromCenter = hypot((start.x / w - cur.centerX), (start.y / h - cur.centerY))
                             dragMode = if (distFromCenter > 0.14f) 1 else 0
                         }
                     },
+                    onDragEnd = { liveBrushNorm = null },
+                    onDragCancel = { liveBrushNorm = null },
                     onDrag = { change, drag ->
                         change.consume()
+                        val cur = latestLayer
                         val w = size.width.coerceAtLeast(1).toFloat()
                         val h = size.height.coerceAtLeast(1).toFloat()
-                        if (layer.type == MaskShapeType.DRAW) {
+                        if (cur.type == MaskShapeType.DRAW) {
+                            val nx = (change.position.x / w).coerceIn(0f, 1f)
+                            val ny = (change.position.y / h).coerceIn(0f, 1f)
+                            liveBrushNorm = Offset(nx, ny)
                             val pt = MaskStrokePoint(
-                                x = (change.position.x / w).coerceIn(0f, 1f),
-                                y = (change.position.y / h).coerceIn(0f, 1f),
-                                radius = brushSize,
-                                erase = brushEraseMode
+                                x = nx,
+                                y = ny,
+                                radius = latestBrushSize,
+                                erase = latestBrushErase,
+                                newStroke = isFirstSeg
                             )
-                            onUpdateLayer(layer.copy(drawStrokes = (layer.drawStrokes + pt).takeLast(320)))
-                        } else if (dragMode == 1 && layer.type == MaskShapeType.LINEAR) {
-                            val cx = layer.centerX * w
-                            val cy = layer.centerY * h
+                            isFirstSeg = false
+                            latestOnUpdate(cur.copy(drawStrokes = (cur.drawStrokes + pt).takeLast(450)))
+                        } else if (dragMode == 1 && cur.type == MaskShapeType.LINEAR) {
+                            val cx = cur.centerX * w
+                            val cy = cur.centerY * h
                             val angDeg = Math.toDegrees(atan2((change.position.y - cy).toDouble(), (change.position.x - cx).toDouble())).toFloat()
-                            val feather = (hypot(change.position.x - cx, change.position.y - cy) / (h * 0.45f)).coerceIn(0.03f, 0.85f)
-                            onUpdateLayer(layer.copy(angleDeg = angDeg - 90f, feather = feather))
-                        } else if (dragMode == 1 && (layer.type == MaskShapeType.CIRCLE || layer.type == MaskShapeType.RECT)) {
-                            val nextRx = kotlin.math.abs(change.position.x / w - layer.centerX).coerceIn(0.06f, 0.85f)
-                            val nextRy = kotlin.math.abs(change.position.y / h - layer.centerY).coerceIn(0.06f, 0.85f)
-                            onUpdateLayer(layer.copy(radiusX = nextRx, radiusY = nextRy))
+                            val feather = (hypot(change.position.x - cx, change.position.y - cy) / (h * 0.45f)).coerceIn(0.04f, 0.85f)
+                            latestOnUpdate(cur.copy(angleDeg = angDeg - 90f, feather = feather))
+                        } else if (dragMode == 1 && (cur.type == MaskShapeType.CIRCLE || cur.type == MaskShapeType.RECT)) {
+                            val nextRx = kotlin.math.abs(change.position.x / w - cur.centerX).coerceIn(0.06f, 0.85f)
+                            val nextRy = kotlin.math.abs(change.position.y / h - cur.centerY).coerceIn(0.06f, 0.85f)
+                            latestOnUpdate(cur.copy(radiusX = nextRx, radiusY = nextRy))
                         } else {
-                            val nx = (layer.centerX + drag.x / w).coerceIn(0f, 1f)
-                            val ny = (layer.centerY + drag.y / h).coerceIn(0f, 1f)
-                            onUpdateLayer(layer.copy(centerX = nx, centerY = ny))
+                            val nx = (cur.centerX + drag.x / w).coerceIn(0f, 1f)
+                            val ny = (cur.centerY + drag.y / h).coerceIn(0f, 1f)
+                            latestOnUpdate(cur.copy(centerX = nx, centerY = ny))
                         }
                     }
                 )
             }
-            .pointerInput(layer.id, layer.type, brushSize, brushEraseMode) {
+            .pointerInput(layer.id, layer.type) {
                 if (layer.type == MaskShapeType.DRAW) {
                     detectTapGestures { pos ->
+                        val cur = latestLayer
                         val pt = MaskStrokePoint(
                             x = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
                             y = (pos.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f),
-                            radius = brushSize,
-                            erase = brushEraseMode
+                            radius = latestBrushSize,
+                            erase = latestBrushErase,
+                            newStroke = true
                         )
-                        onUpdateLayer(layer.copy(drawStrokes = (layer.drawStrokes + pt).takeLast(320)))
+                        latestOnUpdate(cur.copy(drawStrokes = (cur.drawStrokes + pt).takeLast(450)))
                     }
                 }
             }
@@ -881,39 +1005,82 @@ private fun InteractiveMaskOverlay(
         val h = size.height
         val cx = layer.centerX * w
         val cy = layer.centerY * h
+        val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
         when (layer.type) {
             MaskShapeType.LINEAR -> {
                 val rad = Math.toRadians(layer.angleDeg.toDouble())
                 val dir = Offset(cos(rad).toFloat(), sin(rad).toFloat())
                 val perp = Offset(-dir.y, dir.x)
                 val fLen = layer.feather * h * 0.45f
-                drawLine(Color.White.copy(alpha = 0.85f), Offset(cx - dir.x * w, cy - dir.y * w), Offset(cx + dir.x * w, cy + dir.y * w), strokeWidth = 1.6.dp.toPx())
-                drawLine(Color.White, Offset(cx - perp.x * fLen, cy - perp.y * fLen), Offset(cx + perp.x * fLen, cy + perp.y * fLen), strokeWidth = 2.dp.toPx())
-                drawCircle(Color.White, radius = 6.dp.toPx(), center = Offset(cx, cy))
+                drawLine(Color.White.copy(alpha = 0.82f), Offset(cx - dir.x * w, cy - dir.y * w), Offset(cx + dir.x * w, cy + dir.y * w), strokeWidth = 1.5.dp.toPx())
+                drawLine(
+                    Color.White.copy(alpha = 0.42f),
+                    Offset(cx - perp.x * fLen - dir.x * w, cy - perp.y * fLen - dir.y * w),
+                    Offset(cx - perp.x * fLen + dir.x * w, cy - perp.y * fLen + dir.y * w),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dash
+                )
+                drawLine(Color.White, Offset(cx - perp.x * fLen, cy - perp.y * fLen), Offset(cx + perp.x * fLen, cy + perp.y * fLen), strokeWidth = 1.6.dp.toPx())
+                drawCircle(Color.White, radius = 6.5.dp.toPx(), center = Offset(cx, cy))
                 drawCircle(palette.accent, radius = 3.5.dp.toPx(), center = Offset(cx, cy))
                 drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(cx + perp.x * fLen, cy + perp.y * fLen))
             }
             MaskShapeType.CIRCLE, MaskShapeType.RECT -> {
                 val rx = layer.radiusX * w
                 val ry = layer.radiusY * h
-                if (layer.type == MaskShapeType.CIRCLE) {
-                    drawOval(
-                        color = Color.White.copy(alpha = 0.9f),
-                        topLeft = Offset(cx - rx, cy - ry),
-                        size = Size(rx * 2f, ry * 2f),
-                        style = Stroke(width = 1.8.dp.toPx())
-                    )
-                } else {
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.9f),
-                        topLeft = Offset(cx - rx, cy - ry),
-                        size = Size(rx * 2f, ry * 2f),
-                        style = Stroke(width = 1.8.dp.toPx())
-                    )
+                val innerScale = (1f - layer.feather).coerceIn(0.15f, 0.94f)
+                rotate(degrees = layer.angleDeg, pivot = Offset(cx, cy)) {
+                    if (layer.type == MaskShapeType.CIRCLE) {
+                        drawOval(
+                            color = Color.White.copy(alpha = 0.88f),
+                            topLeft = Offset(cx - rx, cy - ry),
+                            size = Size(rx * 2f, ry * 2f),
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+                        drawOval(
+                            color = Color.White.copy(alpha = 0.42f),
+                            topLeft = Offset(cx - rx * innerScale, cy - ry * innerScale),
+                            size = Size(rx * 2f * innerScale, ry * 2f * innerScale),
+                            style = Stroke(width = 1.dp.toPx(), pathEffect = dash)
+                        )
+                    } else {
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.88f),
+                            topLeft = Offset(cx - rx, cy - ry),
+                            size = Size(rx * 2f, ry * 2f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()),
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.42f),
+                            topLeft = Offset(cx - rx * innerScale, cy - ry * innerScale),
+                            size = Size(rx * 2f * innerScale, ry * 2f * innerScale),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
+                            style = Stroke(width = 1.dp.toPx(), pathEffect = dash)
+                        )
+                    }
                 }
-                drawCircle(Color.White, radius = 6.dp.toPx(), center = Offset(cx, cy))
+                drawCircle(Color.White, radius = 6.5.dp.toPx(), center = Offset(cx, cy))
                 drawCircle(palette.accent, radius = 3.5.dp.toPx(), center = Offset(cx, cy))
                 drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(cx + rx, cy))
+            }
+            MaskShapeType.DRAW -> {
+                liveBrushNorm?.let { p ->
+                    val brushPx = brushSize * minOf(w, h)
+                    val featherPx = (brushPx * (1f - layer.feather * 0.65f)).coerceAtLeast(2f)
+                    drawCircle(
+                        color = if (brushEraseMode) palette.destructive else Color.White.copy(alpha = 0.85f),
+                        radius = brushPx,
+                        center = Offset(p.x * w, p.y * h),
+                        style = Stroke(width = 1.5.dp.toPx())
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.45f),
+                        radius = featherPx,
+                        center = Offset(p.x * w, p.y * h),
+                        style = Stroke(width = 0.9.dp.toPx(), pathEffect = dash)
+                    )
+                }
             }
             else -> Unit
         }
@@ -925,19 +1092,22 @@ private fun InteractiveCropOverlay(
     crop: CropTransformParams,
     onCropChange: (CropTransformParams) -> Unit
 ) {
+    val latestCrop by rememberUpdatedState(crop)
+    val latestOnCropChange by rememberUpdatedState(onCropChange)
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(crop) {
+            .pointerInput(Unit) {
                 detectDragGestures { change, drag ->
                     change.consume()
+                    val c = latestCrop
                     val dw = drag.x / size.width.coerceAtLeast(1)
                     val dh = drag.y / size.height.coerceAtLeast(1)
-                    val nl = (crop.left + dw * 0.5f).coerceIn(0f, crop.right - 0.15f)
-                    val nr = (crop.right + dw * 0.5f).coerceIn(nl + 0.15f, 1f)
-                    val nt = (crop.top + dh * 0.5f).coerceIn(0f, crop.bottom - 0.15f)
-                    val nb = (crop.bottom + dh * 0.5f).coerceIn(nt + 0.15f, 1f)
-                    onCropChange(crop.copy(left = nl, top = nt, right = nr, bottom = nb))
+                    val nl = (c.left + dw * 0.5f).coerceIn(0f, c.right - 0.15f)
+                    val nr = (c.right + dw * 0.5f).coerceIn(nl + 0.15f, 1f)
+                    val nt = (c.top + dh * 0.5f).coerceIn(0f, c.bottom - 0.15f)
+                    val nb = (c.bottom + dh * 0.5f).coerceIn(nt + 0.15f, 1f)
+                    latestOnCropChange(c.copy(left = nl, top = nt, right = nr, bottom = nb))
                 }
             }
     ) {
@@ -959,8 +1129,10 @@ private fun SplitCompareOverlay(
     splitPosition: Float,
     onPositionChange: (Float) -> Unit
 ) {
+    val latestSplitPos by rememberUpdatedState(splitPosition)
+    val latestOnPositionChange by rememberUpdatedState(onPositionChange)
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val density = androidx.compose.ui.platform.LocalDensity.current
+        val density = LocalDensity.current
         val wPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val hPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
@@ -976,18 +1148,17 @@ private fun SplitCompareOverlay(
             }
         }
 
-        // Only capture drag on a 44dp handle band around the split line so masks below remain touchable!
         if (splitAxis == 0) {
             val offsetX = with(density) { (splitPosition * wPx - 22.dp.toPx()).toInt() }
             Box(
                 modifier = Modifier
-                    .offset { androidx.compose.ui.unit.IntOffset(offsetX, 0) }
+                    .offset { IntOffset(offsetX, 0) }
                     .width(44.dp)
                     .fillMaxHeight()
                     .pointerInput(splitAxis, wPx) {
                         detectDragGestures { change, drag ->
                             change.consume()
-                            onPositionChange((splitPosition + drag.x / wPx).coerceIn(0.04f, 0.96f))
+                            latestOnPositionChange((latestSplitPos + drag.x / wPx).coerceIn(0.04f, 0.96f))
                         }
                     }
             )
@@ -995,13 +1166,13 @@ private fun SplitCompareOverlay(
             val offsetY = with(density) { (splitPosition * hPx - 22.dp.toPx()).toInt() }
             Box(
                 modifier = Modifier
-                    .offset { androidx.compose.ui.unit.IntOffset(0, offsetY) }
+                    .offset { IntOffset(0, offsetY) }
                     .fillMaxWidth()
                     .height(44.dp)
                     .pointerInput(splitAxis, hPx) {
                         detectDragGestures { change, drag ->
                             change.consume()
-                            onPositionChange((splitPosition + drag.y / hPx).coerceIn(0.04f, 0.96f))
+                            latestOnPositionChange((latestSplitPos + drag.y / hPx).coerceIn(0.04f, 0.96f))
                         }
                     }
             )

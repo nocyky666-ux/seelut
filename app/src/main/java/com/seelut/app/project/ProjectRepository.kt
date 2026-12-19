@@ -46,7 +46,8 @@ data class AppPrefs(
     val previewImageUriString: String? = null,
     val keepColorSpaceOnPresets: Boolean = false,
     val splitAxis: Int = 0, // 0 = Vertical, 1 = Horizontal
-    val scopeMode: ScopeMode = ScopeMode.HISTOGRAM
+    val scopeMode: ScopeMode = ScopeMode.HISTOGRAM,
+    val sfxEnabled: Boolean = true
 )
 
 class ProjectRepository(private val context: Context) {
@@ -68,7 +69,8 @@ class ProjectRepository(private val context: Context) {
                 keepColorSpaceOnPresets = o.optBoolean("keepColorSpaceOnPresets", false),
                 splitAxis = o.optInt("splitAxis", 0),
                 scopeMode = runCatching { ScopeMode.valueOf(o.optString("scopeMode", ScopeMode.HISTOGRAM.name)) }
-                    .getOrDefault(ScopeMode.HISTOGRAM)
+                    .getOrDefault(ScopeMode.HISTOGRAM),
+                sfxEnabled = o.optBoolean("sfxEnabled", true)
             )
         }.getOrElse { AppPrefs() }
     }
@@ -79,6 +81,7 @@ class ProjectRepository(private val context: Context) {
             put("keepColorSpaceOnPresets", prefs.keepColorSpaceOnPresets)
             put("splitAxis", prefs.splitAxis)
             put("scopeMode", prefs.scopeMode.name)
+            put("sfxEnabled", prefs.sfxEnabled)
         }
         prefsFile.writeText(o.toString(2))
     }
@@ -533,6 +536,28 @@ class ProjectRepository(private val context: Context) {
                     put("exp", l.localGrade.exposure.toDouble())
                     put("con", l.localGrade.contrast.toDouble())
                     put("sat", l.localGrade.saturation.toDouble())
+                    put("tmp", l.localGrade.temperature.toDouble())
+                    put("tnt", l.localGrade.tint.toDouble())
+                    put("qual", JSONObject().apply {
+                        put("hc", l.qualifier.hueCenter.toDouble())
+                        put("hw", l.qualifier.hueWidth.toDouble())
+                        put("sMin", l.qualifier.satMin.toDouble())
+                        put("sMax", l.qualifier.satMax.toDouble())
+                        put("lMin", l.qualifier.lumMin.toDouble())
+                        put("lMax", l.qualifier.lumMax.toDouble())
+                        put("soft", l.qualifier.softness.toDouble())
+                    })
+                    put("strokes", JSONArray().apply {
+                        l.drawStrokes.forEach { st ->
+                            put(JSONObject().apply {
+                                put("x", st.x.toDouble())
+                                put("y", st.y.toDouble())
+                                put("r", st.radius.toDouble())
+                                put("e", st.erase)
+                                put("n", st.newStroke)
+                            })
+                        }
+                    })
                 })
             }
         })
@@ -578,6 +603,24 @@ class ProjectRepository(private val context: Context) {
                     val m = mlArr.optJSONObject(i) ?: continue
                     val tp = runCatching { MaskShapeType.valueOf(m.optString("type", MaskShapeType.LINEAR.name)) }
                         .getOrDefault(MaskShapeType.LINEAR)
+                    val qObj = m.optJSONObject("qual")
+                    val stArr = m.optJSONArray("strokes")
+                    val strokes = buildList {
+                        if (stArr != null) {
+                            for (si in 0 until stArr.length()) {
+                                val s = stArr.optJSONObject(si) ?: continue
+                                add(
+                                    MaskStrokePoint(
+                                        x = s.optDouble("x", 0.5).toFloat(),
+                                        y = s.optDouble("y", 0.5).toFloat(),
+                                        radius = s.optDouble("r", 0.06).toFloat(),
+                                        erase = s.optBoolean("e", false),
+                                        newStroke = s.optBoolean("n", false)
+                                    )
+                                )
+                            }
+                        }
+                    }
                     add(
                         MaskLayer(
                             id = m.optString("id", "mask_$i"),
@@ -592,10 +635,22 @@ class ProjectRepository(private val context: Context) {
                             radiusX = m.optDouble("rx", 0.34).toFloat(),
                             radiusY = m.optDouble("ry", 0.34).toFloat(),
                             angleDeg = m.optDouble("ang", 0.0).toFloat(),
+                            drawStrokes = strokes,
+                            qualifier = if (qObj == null) MaskQualifierParams() else MaskQualifierParams(
+                                hueCenter = qObj.optDouble("hc", 0.55).toFloat(),
+                                hueWidth = qObj.optDouble("hw", 0.16).toFloat(),
+                                satMin = qObj.optDouble("sMin", 0.15).toFloat(),
+                                satMax = qObj.optDouble("sMax", 1.0).toFloat(),
+                                lumMin = qObj.optDouble("lMin", 0.05).toFloat(),
+                                lumMax = qObj.optDouble("lMax", 0.95).toFloat(),
+                                softness = qObj.optDouble("soft", 0.25).toFloat()
+                            ),
                             localGrade = MaskLocalGrade(
                                 exposure = m.optDouble("exp", 0.0).toFloat(),
                                 contrast = m.optDouble("con", 0.0).toFloat(),
-                                saturation = m.optDouble("sat", 0.0).toFloat()
+                                saturation = m.optDouble("sat", 0.0).toFloat(),
+                                temperature = m.optDouble("tmp", 0.0).toFloat(),
+                                tint = m.optDouble("tnt", 0.0).toFloat()
                             )
                         )
                     )
