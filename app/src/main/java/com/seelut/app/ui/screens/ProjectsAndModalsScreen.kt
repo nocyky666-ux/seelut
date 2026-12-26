@@ -274,11 +274,6 @@ fun ProjectsScreen(
             }
         }
 
-                    BasicText("Sort By", style = SeeLutType.Caption.copy(color = palette.labelTertiary))
-                }
-            }
-        }
-
         FloatingRenderQueueHud(
             jobs = renderJobs,
             onClick = onOpenRenderQueue,

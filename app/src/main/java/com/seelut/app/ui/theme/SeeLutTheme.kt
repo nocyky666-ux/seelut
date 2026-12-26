@@ -23,6 +23,7 @@ data class SeeLutColors(
     val coralAccent: Color,
     val brassAmber: Color,
     val cinemaRed: Color,
+    val positive: Color,
     val destructive: Color,
     val neutralMatteCanvas: Color,
     val isColorAccurate: Boolean
@@ -40,6 +41,7 @@ val DarkStudioColors = SeeLutColors(
     coralAccent = Color(0xFFE05263),
     brassAmber = Color(0xFFF5B041),
     cinemaRed = Color(0xFFE03E36),
+    positive = Color(0xFF34C759),
     destructive = Color(0xFFFF453A),
     neutralMatteCanvas = Color(0xFF000000),
     isColorAccurate = false
@@ -57,6 +59,7 @@ val ColorAccurateColors = SeeLutColors(
     coralAccent = Color(0xFFE05263),
     brassAmber = Color(0xFFF5B041),
     cinemaRed = Color(0xFFE03E36),
+    positive = Color(0xFF34C759),
     destructive = Color(0xFFFF453A),
     neutralMatteCanvas = Color(0xFF808080),
     isColorAccurate = true

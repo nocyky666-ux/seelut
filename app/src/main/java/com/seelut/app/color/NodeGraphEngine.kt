@@ -73,10 +73,10 @@ object NodeGraphEngine {
                     .map { prefix + it.toNodeId }
             } else listOf(renamedNodes.first().id)
 
-            val exitId = if (innerOut != null) {
+            val exitId: String = (if (innerOut != null) {
                 cmp.subLinks.firstOrNull { it.toNodeId == innerOut.id && it.pinType == NodePinType.RGB }
                     ?.let { prefix + it.fromNodeId }
-            } else null ?: renamedNodes.last().id
+            } else null) ?: renamedNodes.last().id
 
             val incomingRgb = links.filter { it.toNodeId == cmp.id && it.pinType == NodePinType.RGB }
             val outgoingRgb = links.filter { it.fromNodeId == cmp.id }
