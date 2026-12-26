@@ -58,6 +58,7 @@ import com.seelut.app.color.*
 import com.seelut.app.project.ExportImageFormat
 import com.seelut.app.project.MediaExporter
 import com.seelut.app.project.SavedPreset
+import com.seelut.app.render.RenderJobRecord
 import com.seelut.app.ui.glass.*
 import com.seelut.app.ui.theme.LocalSeeLutColors
 import com.seelut.app.ui.theme.SeeLutType
@@ -83,6 +84,11 @@ fun EditorScreen(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onResetAll: () -> Unit,
+    renderer: GlesColorRenderer,
+    renderJobs: List<RenderJobRecord> = emptyList(),
+    onOpenRenderQueue: () -> Unit = {},
+    onEnqueueBackgroundVideo: () -> Unit = {},
+    onEnqueueBackgroundImage: (ExportImageFormat) -> Unit = {},
     luts: List<Lut3D>,
     presets: List<SavedPreset>,
     keepColorSpaceOnPresets: Boolean,
@@ -137,8 +143,20 @@ fun EditorScreen(
     var showSavePresetPrompt by remember { mutableStateOf(false) }
     var infoDialogContent by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    // Mask Editing State
-    val maskLayers = grade.effectiveMaskLayers()
+    // Node-aware editing projection: all tool drawers edit either flat grade or selected DaVinci node
+    val editingGrade = remember(grade) { grade.activeEditingGrade() }
+    val onNodeGradeEdit: (ColorGradeParams) -> Unit = { next ->
+        onGradeChange(grade.withEditedNodeParams(next))
+    }
+
+    LaunchedEffect(activeCategory) {
+        if (activeCategory == EditorCategory.NODES && !grade.nodeWorkflow.enabled) {
+            onGradeChange(grade.copy(nodeWorkflow = NodeGraphEngine.ensureInitialized(grade)))
+        }
+    }
+
+    // Mask Editing State (scoped cleanly to active editing node)
+    val maskLayers = editingGrade.effectiveMaskLayers()
     var selectedMaskId by remember { mutableStateOf<String?>(null) }
     var showMaskAdjustments by remember { mutableStateOf(false) }
     var brushEraseMode by remember { mutableStateOf(false) }
@@ -216,7 +234,7 @@ fun EditorScreen(
                             brushEraseMode = brushEraseMode,
                             onUpdateLayer = { updated ->
                                 val next = maskLayers.map { if (it.id == updated.id) updated else it }
-                                onGradeChange(grade.copy(maskLayers = next))
+                                onNodeGradeEdit(editingGrade.copy(maskLayers = next))
                             }
                         )
                     }
@@ -317,10 +335,18 @@ fun EditorScreen(
                                 .background(if (isPlaying) palette.cinemaRed else palette.brassAmber)
                         )
                         BasicText(
-                            text = if (isVideo) "CINE ${if (isPlaying) "REC" else "STBY"} • ${grade.lutName ?: "LOG"}" else "35MM • ${grade.lutName ?: "RAW"}",
+                            text = if (isVideo) {
+                                "CINE ${if (isPlaying) "REC" else "STBY"} • ${editingGrade.lutName ?: "LOG"}"
+                            } else {
+                                "35MM • ${editingGrade.lutName ?: "RAW"}"
+                            },
                             style = SeeLutType.MonoTelemetry.copy(color = Color.White.copy(alpha = 0.90f))
                         )
                     }
+                    FloatingRenderQueueHud(
+                        jobs = renderJobs,
+                        onClick = onOpenRenderQueue
+                    )
                     if (statusMessage != null) {
                         Box(
                             Modifier
@@ -415,7 +441,7 @@ fun EditorScreen(
                                         if (it.id == selectedMask.id) it.copy(centerX = 0.5f, centerY = 0.5f, angleDeg = 0f, radiusX = 0.34f, radiusY = 0.34f)
                                         else it
                                     }
-                                    onGradeChange(grade.copy(maskLayers = next))
+                                    onNodeGradeEdit(editingGrade.copy(maskLayers = next))
                                 },
                                 colorAccurateMode = colorAccurateMode,
                                 reduceMotion = reduceMotion
@@ -465,14 +491,32 @@ fun EditorScreen(
                     colorAccurateMode = colorAccurateMode,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    if (activeCategory != EditorCategory.NODES && grade.nodeWorkflow.enabled) {
+                        ActiveNodeJumpBar(
+                            graph = grade.nodeWorkflow,
+                            onSelectNode = { id ->
+                                onGradeChange(grade.copy(nodeWorkflow = grade.nodeWorkflow.copy(selectedNodeId = id)))
+                            },
+                            onToggleBypass = { id ->
+                                val nxtNodes = grade.nodeWorkflow.nodes.map {
+                                    if (it.id == id) it.copy(bypassed = !it.bypassed) else it
+                                }
+                                onGradeChange(grade.copy(nodeWorkflow = grade.nodeWorkflow.copy(nodes = nxtNodes)))
+                            },
+                            onOpenNodesTab = {
+                                activeCategory = EditorCategory.NODES
+                                drawerExpanded = true
+                            }
+                        )
+                    }
                     when (activeCategory) {
                         EditorCategory.COLOR_TONE -> ColorToneDrawerContent(
                             tool = activeColorTool,
-                            grade = grade,
+                            grade = editingGrade,
                             luts = luts,
                             sourceThumb = sourceThumb,
                             scopes = scopes,
-                            onGradeChange = onGradeChange,
+                            onGradeChange = onNodeGradeEdit,
                             onImportLut = onImportLut,
                             onShowInfo = { t, b -> infoDialogContent = t to b },
                             backdrop = stageBackdrop,
@@ -481,8 +525,8 @@ fun EditorScreen(
                         )
                         EditorCategory.FILM -> FilmEmulationDrawerContent(
                             tool = activeFilmTool,
-                            grade = grade,
-                            onGradeChange = onGradeChange,
+                            grade = editingGrade,
+                            onGradeChange = onNodeGradeEdit,
                             onShowInfo = { t, b -> infoDialogContent = t to b },
                             backdrop = stageBackdrop,
                             glassConfig = glassConfig,
@@ -490,9 +534,23 @@ fun EditorScreen(
                         )
                         EditorCategory.EFFECTS -> OpticalEffectsDrawerContent(
                             tool = activeEffectTool,
-                            grade = grade,
-                            onGradeChange = onGradeChange,
+                            grade = editingGrade,
+                            onGradeChange = onNodeGradeEdit,
                             onShowInfo = { t, b -> infoDialogContent = t to b },
+                            backdrop = stageBackdrop,
+                            glassConfig = glassConfig,
+                            colorAccurateMode = colorAccurateMode
+                        )
+                        EditorCategory.NODES -> NodeGraphEditorPanel(
+                            grade = grade,
+                            luts = luts,
+                            sourceThumb = sourceThumb,
+                            renderer = renderer,
+                            onGradeChange = onGradeChange,
+                            onJumpToGradeDrawer = {
+                                activeCategory = EditorCategory.COLOR_TONE
+                                drawerExpanded = true
+                            },
                             backdrop = stageBackdrop,
                             glassConfig = glassConfig,
                             colorAccurateMode = colorAccurateMode
@@ -506,10 +564,10 @@ fun EditorScreen(
                             onShowInfo = { t, b -> infoDialogContent = t to b }
                         )
                         EditorCategory.MASKS -> PeekLutMasksAndLayersPanel(
-                            grade = grade,
+                            grade = editingGrade,
                             selectedMaskId = selectedMask?.id,
                             onSelectMask = { id -> selectedMaskId = id },
-                            onGradeChange = onGradeChange,
+                            onGradeChange = onNodeGradeEdit,
                             backdrop = stageBackdrop,
                             glassConfig = glassConfig,
                             colorAccurateMode = colorAccurateMode,
@@ -566,7 +624,7 @@ fun EditorScreen(
                                 LiquidGlassToolChip(
                                     label = t.label,
                                     isSelected = selected,
-                                    isModified = t.isModified(grade),
+                                    isModified = t.isModified(editingGrade),
                                     backdrop = stageBackdrop,
                                     config = glassConfig,
                                     onClick = {
@@ -585,7 +643,7 @@ fun EditorScreen(
                                 LiquidGlassToolChip(
                                     label = t.label,
                                     isSelected = selected,
-                                    isModified = t.isModified(grade),
+                                    isModified = t.isModified(editingGrade),
                                     backdrop = stageBackdrop,
                                     config = glassConfig,
                                     onClick = {
@@ -604,7 +662,7 @@ fun EditorScreen(
                                 LiquidGlassToolChip(
                                     label = t.label,
                                     isSelected = selected,
-                                    isModified = t.isModified(grade),
+                                    isModified = t.isModified(editingGrade),
                                     backdrop = stageBackdrop,
                                     config = glassConfig,
                                     onClick = {
@@ -623,7 +681,7 @@ fun EditorScreen(
                     }
                 }
 
-                // Row 1: 7 Category Icons
+                // Row 1: 8 Category Icons (including DaVinci Nodes Workflow)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -634,6 +692,7 @@ fun EditorScreen(
                         val catTint = when {
                             selected && cat == EditorCategory.COLOR_TONE -> Color.White
                             selected -> palette.accent
+                            cat == EditorCategory.NODES -> palette.brassAmber
                             cat == EditorCategory.FILM -> Color(0xFFFFB74D).copy(alpha = 0.85f)
                             cat == EditorCategory.EFFECTS -> Color(0xFF7BE8FF).copy(alpha = 0.85f)
                             cat == EditorCategory.CUBE_EXPORT -> Color(0xFF8CFF9B).copy(alpha = 0.85f)
@@ -641,7 +700,7 @@ fun EditorScreen(
                         }
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
                                 .background(if (selected) palette.accent.copy(alpha = 0.24f) else Color.Transparent)
                                 .border(
@@ -663,7 +722,7 @@ fun EditorScreen(
                                 painter = painterResource(cat.iconRes),
                                 contentDescription = cat.label,
                                 colorFilter = ColorFilter.tint(catTint),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -727,11 +786,21 @@ fun EditorScreen(
         }
     }
 
-    // Export Modal Bottom Sheet matching screenshot 205758
+    // Export Modal Bottom Sheet matching screenshot 205758 + Background Cloud Render Queue
     if (showExportDialog) {
         ExportModalSheet(
             isVideo = isVideo,
             exportProgress = exportProgress,
+            onEnqueueBackgroundVideo = {
+                CameraSoundEngine.playShutterSnap()
+                showExportDialog = false
+                onEnqueueBackgroundVideo()
+            },
+            onEnqueueBackgroundImage = { fmt ->
+                CameraSoundEngine.playShutterSnap()
+                showExportDialog = false
+                onEnqueueBackgroundImage(fmt)
+            },
             onExportVideo = {
                 CameraSoundEngine.playShutterSnap()
                 onExportVideo()
@@ -1222,6 +1291,8 @@ private fun PopoverActionRow(label: String, color: Color = Color.White, onClick:
 private fun ExportModalSheet(
     isVideo: Boolean,
     exportProgress: Float?,
+    onEnqueueBackgroundVideo: () -> Unit,
+    onEnqueueBackgroundImage: (ExportImageFormat) -> Unit,
     onExportVideo: () -> Unit,
     onExportVideoStill: () -> Unit,
     onExportImage: (ExportImageFormat) -> Unit,
@@ -1293,9 +1364,17 @@ private fun ExportModalSheet(
                     }
                 } else if (isVideo) {
                     ExportOptionCard(
+                        iconRes = R.drawable.ic_export,
+                        title = "Background Cloud Render (MP4)",
+                        subtitle = "Renders locally with live notification — keeps running even if Recent Apps is cleared",
+                        borderColor = palette.brassAmber,
+                        fillColor = palette.brassAmber.copy(alpha = 0.16f),
+                        onClick = onEnqueueBackgroundVideo
+                    )
+                    ExportOptionCard(
                         iconRes = R.drawable.ic_video,
-                        title = "Export Video",
-                        subtitle = "Export video to device or share it",
+                        title = "Export Video Now (In Editor)",
+                        subtitle = "Export MP4 directly while watching progress bar",
                         borderColor = palette.accent,
                         fillColor = palette.accent.copy(alpha = 0.14f),
                         onClick = onExportVideo
@@ -1311,12 +1390,20 @@ private fun ExportModalSheet(
                     ExportOptionCard(
                         iconRes = R.drawable.ic_cube,
                         title = "Export Grade As 3D LUT (.cube)",
-                        subtitle = "Save color transform as 33x33x33 .cube file",
+                        subtitle = "Bake entire grade / node tree into 33x33x33 .cube file",
                         borderColor = Color.White.copy(alpha = 0.25f),
                         fillColor = Color.White.copy(alpha = 0.06f),
                         onClick = onExportCube33
                     )
                 } else {
+                    ExportOptionCard(
+                        iconRes = R.drawable.ic_export,
+                        title = "Background Cloud Render (Full-Res)",
+                        subtitle = "Queues lossless render in local service with notification",
+                        borderColor = palette.brassAmber,
+                        fillColor = palette.brassAmber.copy(alpha = 0.16f),
+                        onClick = { onEnqueueBackgroundImage(ExportImageFormat.JPG) }
+                    )
                     ExportOptionCard(
                         iconRes = R.drawable.ic_photo,
                         title = "Export High-Res JPEG",
@@ -1336,7 +1423,7 @@ private fun ExportModalSheet(
                     ExportOptionCard(
                         iconRes = R.drawable.ic_cube,
                         title = "Export Grade As 3D LUT (.cube)",
-                        subtitle = "Save color transform as 33x33x33 .cube file",
+                        subtitle = "Bake entire grade / node tree into 33x33x33 .cube file",
                         borderColor = Color.White.copy(alpha = 0.25f),
                         fillColor = Color.White.copy(alpha = 0.06f),
                         onClick = onExportCube33

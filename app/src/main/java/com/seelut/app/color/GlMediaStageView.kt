@@ -53,6 +53,8 @@ class GlMediaStageController(private val context: Context) {
 
     private var program2d: GlPipelineProgram? = null
     private var programOes: GlPipelineProgram? = null
+    private var stageNodeExecutor: NodeGraphGlExecutor? = null
+    private var scopeNodeExecutor: NodeGraphGlExecutor? = null
     private var vao = 0
     private var vbo = 0
     private var photoTex = 0
@@ -87,6 +89,8 @@ class GlMediaStageController(private val context: Context) {
     private var grade = ColorGradeParams()
     private var lut1: Lut3D? = null
     private var lut2: Lut3D? = null
+    private var lutsMap: Map<String, Lut3D> = emptyMap()
+    private var highlightMatteBw = false
     private var splitPos = -1f
     private var splitAxis = 0
     private var showMaskOverlay = false
@@ -146,12 +150,16 @@ class GlMediaStageController(private val context: Context) {
         nextSplitPos: Float,
         nextSplitAxis: Int,
         nextShowOverlay: Boolean,
-        nextScopeEnabled: Boolean
+        nextScopeEnabled: Boolean,
+        nextLutsMap: Map<String, Lut3D> = emptyMap(),
+        nextHighlightMatteBw: Boolean = false
     ) {
         glHandler.post {
             grade = nextGrade
             lut1 = nextLut1
             lut2 = nextLut2
+            lutsMap = nextLutsMap
+            highlightMatteBw = nextHighlightMatteBw
             splitPos = nextSplitPos
             splitAxis = nextSplitAxis
             showMaskOverlay = nextShowOverlay
@@ -395,6 +403,8 @@ class GlMediaStageController(private val context: Context) {
 
         program2d = GlShaderHelpers.buildProgram(context, useOesVideo = false)
         programOes = runCatching { GlShaderHelpers.buildProgram(context, useOesVideo = true) }.getOrNull()
+        stageNodeExecutor = runCatching { NodeGraphGlExecutor(context) }.getOrNull()
+        scopeNodeExecutor = runCatching { NodeGraphGlExecutor(context) }.getOrNull()
 
         // Screen quad: (0,0)=top-left -> vStageUv=(0,0); (1,1)=bottom-right -> vStageUv=(1,1)
         val quad = floatArrayOf(
@@ -528,18 +538,81 @@ class GlMediaStageController(private val context: Context) {
             cachedDrawSig = drawSig
         }
 
+        val timeSec = if (isVid) (currentPositionMs() / 1000f) else 0f
+        val useNodeGraph = !grade.nodeWorkflow.isEffectivelyEmpty() && stageNodeExecutor != null && program2d != null
+        val srcTexId = if (isVid) oesTex else photoTex
+
+        if (useNodeGraph) {
+            stageNodeExecutor!!.renderGraph(
+                pipeline2d = program2d!!,
+                targetVao = vao,
+                isOesSource = isVid,
+                sourceProgram = prog,
+                sourceTexId = srcTexId,
+                texMatrix = combinedMatrix,
+                targetFbo = 0,
+                width = viewWidth,
+                height = viewHeight,
+                rootParams = grade,
+                lutsMap = lutsMap,
+                fallbackLut1 = lut1,
+                fallbackLut2 = activeLut2,
+                splitPos = splitPos,
+                splitAxis = splitAxis,
+                includeMaskOverlay = showMaskOverlay,
+                highlightMatteBw = highlightMatteBw,
+                timeSec = timeSec
+            )
+            EGL14.eglSwapBuffers(eglDisplay, windowSurface)
+
+            val now = android.os.SystemClock.uptimeMillis()
+            if (scopeEnabled && now - lastScopeTimeMs.get() >= 140L) {
+                lastScopeTimeMs.set(now)
+                val sb = scopeBuf ?: return
+                val scopeExec = scopeNodeExecutor ?: stageNodeExecutor!!
+                scopeExec.renderGraph(
+                    pipeline2d = program2d!!,
+                    targetVao = vao,
+                    isOesSource = isVid,
+                    sourceProgram = prog,
+                    sourceTexId = srcTexId,
+                    texMatrix = combinedMatrix,
+                    targetFbo = scopeFbo,
+                    width = 96,
+                    height = 96,
+                    rootParams = grade,
+                    lutsMap = lutsMap,
+                    fallbackLut1 = lut1,
+                    fallbackLut2 = activeLut2,
+                    splitPos = -1f,
+                    splitAxis = 0,
+                    includeMaskOverlay = false,
+                    highlightMatteBw = false,
+                    timeSec = timeSec
+                )
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, scopeFbo)
+                sb.rewind()
+                GLES30.glReadPixels(0, 0, 96, 96, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, sb)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                val bytes = ByteArray(96 * 96 * 4)
+                sb.rewind()
+                sb.get(bytes)
+                onScopesUpdated?.invoke(ScopesComputer.computeFromRgba(bytes, 96, 96))
+            }
+            return
+        }
+
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
         GLES30.glUseProgram(prog.program)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(if (isVid) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES30.GL_TEXTURE_2D, if (isVid) oesTex else photoTex)
+        GLES30.glBindTexture(if (isVid) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES30.GL_TEXTURE_2D, srcTexId)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTex)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE2); GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE3); GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lut2Tex)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE4); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, drawMaskTex)
 
-        val timeSec = if (isVid) (currentPositionMs() / 1000f) else 0f
         prog.bindUniforms(
             width = viewWidth,
             height = viewHeight,
@@ -591,6 +664,8 @@ class GlMediaStageController(private val context: Context) {
             GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
             program2d?.let { GLES30.glDeleteProgram(it.program) }
             programOes?.let { GLES30.glDeleteProgram(it.program) }
+            stageNodeExecutor?.release()
+            scopeNodeExecutor?.release()
             if (pbufferFallback != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, pbufferFallback)
             EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             EGL14.eglDestroyContext(eglDisplay, eglContext)

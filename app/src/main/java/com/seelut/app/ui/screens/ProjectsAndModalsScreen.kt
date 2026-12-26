@@ -53,6 +53,7 @@ import com.seelut.app.color.ColorGradeParams
 import com.seelut.app.color.Lut3D
 import com.seelut.app.color.NativeColorBridge
 import com.seelut.app.project.*
+import com.seelut.app.render.RenderJobRecord
 import com.seelut.app.ui.glass.*
 import com.seelut.app.ui.theme.LocalSeeLutColors
 import com.seelut.app.ui.theme.SeeLutType
@@ -84,6 +85,8 @@ fun ProjectsScreen(
     onPickVideo: () -> Unit,
     onPickFiles: () -> Unit,
     onOpenSettings: () -> Unit,
+    renderJobs: List<RenderJobRecord> = emptyList(),
+    onOpenRenderQueue: () -> Unit = {},
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean,
     reduceMotion: Boolean
@@ -270,6 +273,20 @@ fun ProjectsScreen(
                 )
             }
         }
+
+                    BasicText("Sort By", style = SeeLutType.Caption.copy(color = palette.labelTertiary))
+                }
+            }
+        }
+
+        FloatingRenderQueueHud(
+            jobs = renderJobs,
+            onClick = onOpenRenderQueue,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(top = 66.dp, start = 18.dp)
+        )
 
         // Sort By Floating Clear Liquid Glass Popover (matching screenshot 205551)
         AnimatedVisibility(
@@ -466,7 +483,11 @@ private fun ProjectMasonryTile(
             val lut1 = availableLuts.firstOrNull { it.id == project.grade.lutId }
             val lut2 = if (project.grade.lutStackEnabled) availableLuts.firstOrNull { it.id == project.grade.lut2Id } else null
             val out = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
-            NativeColorBridge.gradeBitmap(raw, out, project.grade, lut1, lut2, includeMaskOverlay = false)
+            NativeColorBridge.gradeBitmap(
+                raw, out, project.grade, lut1, lut2,
+                includeMaskOverlay = false,
+                lutsMap = availableLuts.associateBy { it.id }
+            )
             if (raw !== out) raw.recycle()
             ThumbnailCache.put(cacheKey, out)
             out
@@ -776,6 +797,7 @@ fun SettingsModalDialog(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var showWhatsNew by remember { mutableStateOf(false) }
+    var showPlayCompliance by remember { mutableStateOf(false) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
 
     var previewThumb by remember(previewImageUriString) { mutableStateOf<Bitmap?>(null) }
@@ -987,6 +1009,8 @@ fun SettingsModalDialog(
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.White.copy(alpha = 0.06f))
                     ) {
+                        SettingsActionRow("License & Play Protect Status") { showPlayCompliance = true }
+                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.10f)))
                         SettingsActionRow("What's New") { showWhatsNew = true }
                         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.10f)))
                         SettingsActionRow("Interactive Tour") {
@@ -995,7 +1019,7 @@ fun SettingsModalDialog(
                         }
                         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.10f)))
                         SettingsActionRow("Copy Engine Diagnostics") {
-                            val info = "See LUT v2.1 • Rust Core=${NativeColorBridge.isNativeLoaded} • SDK=${android.os.Build.VERSION.SDK_INT} • Glass=${glassConfig.preset.label} • SFX=$sfxEnabled"
+                            val info = "See LUT v2.2-davinci-rust • Rust Core=${NativeColorBridge.isNativeLoaded} • SDK=${android.os.Build.VERSION.SDK_INT} • Glass=${glassConfig.preset.label} • SFX=$sfxEnabled"
                             clipboard.setText(AnnotatedString(info))
                             Toast.makeText(context, "Diagnostics copied to clipboard", Toast.LENGTH_SHORT).show()
                         }
@@ -1044,6 +1068,14 @@ fun SettingsModalDialog(
                 }
             }
         }
+    }
+
+    if (showPlayCompliance) {
+        PlayProtectComplianceDialog(
+            glassConfig = glassConfig,
+            colorAccurateMode = colorAccurateMode,
+            onDismiss = { showPlayCompliance = false }
+        )
     }
 
     if (showWhatsNew) {

@@ -49,6 +49,7 @@ uniform float uLut2Intensity;
 
 uniform float uSplitPos;    // <0 = off
 uniform int uSplitAxis;     // 0 = vertical (left=before), 1 = horizontal (top=before)
+uniform int uAlphaMode;     // 0 = preserve src.a, 1 = output node mask matte in .a
 
 uniform vec3 uHslShifts[8];
 
@@ -800,6 +801,7 @@ void main() {
         col = clamp(col * (1.0 - uEffects[22] * edge * 0.85), 0.0, 1.5);
     }
 
+    float outAlpha = 1.0;
     vec3 finalCol = col;
     if (uMaskCount > 0) {
         float maxW = 0.0;
@@ -817,11 +819,12 @@ void main() {
         if (!hasAnyLocal) {
             finalCol = mix(baseCol, col, maxW);
         }
+        outAlpha = clamp(maxW, 0.0, 1.0);
         if (uMaskOverlay != 0) {
             float softOverlay = smootherstep(0.02, 0.98, maxW) * 0.30;
             finalCol = mix(finalCol, vec3(0.96, 0.24, 0.28), softOverlay);
         }
     }
 
-    fragColor = vec4(clamp(finalCol, 0.0, 1.0), src.a);
+    fragColor = vec4(clamp(finalCol, 0.0, 1.0), (uAlphaMode != 0) ? outAlpha : src.a);
 }

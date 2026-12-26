@@ -1,10 +1,13 @@
 package com.seelut.app
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.OpenableColumns
@@ -27,17 +30,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.seelut.app.R
 import com.seelut.app.audio.CameraSoundEngine
 import com.seelut.app.color.*
 import com.seelut.app.project.*
+import com.seelut.app.render.RenderQueueManager
 import com.seelut.app.ui.glass.LiquidGlassTabBar
 import com.seelut.app.ui.glass.LiquidTabItem
 import com.seelut.app.ui.screens.EditorScreen
 import com.seelut.app.ui.screens.LutsLibraryScreen
 import com.seelut.app.ui.screens.ProjectsScreen
+import com.seelut.app.ui.screens.RenderQueueModalSheet
 import com.seelut.app.ui.screens.SettingsModalDialog
 import com.seelut.app.ui.theme.SeeLutTheme
 import com.seelut.app.video.VideoEngine
@@ -92,6 +98,13 @@ private fun SeeLutRootApp() {
     var colorAccurateMode by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
     var showInteractiveTour by remember { mutableStateOf(false) }
+    var showRenderQueueModal by remember { mutableStateOf(false) }
+
+    LaunchedEffect(context) {
+        RenderQueueManager.ensureLoaded(context)
+    }
+    val renderJobs by RenderQueueManager.jobs.collectAsState()
+    val notificationPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     // 100% real user library (zero built-in dummy/sample projects)
     var projects by remember { mutableStateOf(repo.loadProjects()) }
@@ -185,11 +198,13 @@ private fun SeeLutRootApp() {
         closeEditorAndSave()
     }
 
-    val selectedLut1 = remember(grade.lutId, availableLuts) {
-        availableLuts.firstOrNull { it.id == grade.lutId }
+    val editingGrade = remember(grade) { grade.activeEditingGrade() }
+    val lutsMap = remember(availableLuts) { availableLuts.associateBy { it.id } }
+    val selectedLut1 = remember(editingGrade.lutId, availableLuts) {
+        availableLuts.firstOrNull { it.id == editingGrade.lutId }
     }
-    val selectedLut2 = remember(grade.lut2Id, grade.lutStackEnabled, availableLuts) {
-        if (grade.lutStackEnabled) availableLuts.firstOrNull { it.id == grade.lut2Id } else null
+    val selectedLut2 = remember(editingGrade.lut2Id, editingGrade.lutStackEnabled, availableLuts) {
+        if (editingGrade.lutStackEnabled) availableLuts.firstOrNull { it.id == editingGrade.lut2Id } else null
     }
 
     // Attach callbacks from hardware stage controller cleanly
@@ -258,18 +273,23 @@ private fun SeeLutRootApp() {
 
     // Update GPU shader uniforms on stageController instantly (< 1ms per frame, 0 Bitmap allocs)
     LaunchedEffect(
-        isEditorOpen, grade, selectedLut1, selectedLut2,
+        isEditorOpen, grade, selectedLut1, selectedLut2, lutsMap,
         splitEnabled, appPrefs.splitAxis, splitPosition, showMaskOverlayTint, appPrefs.scopeMode
     ) {
         if (!isEditorOpen) return@LaunchedEffect
+        val activeMaskCount = editingGrade.effectiveMaskLayers().size
+        val highlightBw = grade.nodeWorkflow.enabled &&
+            grade.nodeWorkflow.activeEditableNode()?.soloHighlight == true
         stageController.updateRenderParams(
             nextGrade = grade,
             nextLut1 = selectedLut1,
             nextLut2 = selectedLut2,
             nextSplitPos = if (splitEnabled) splitPosition else -1f,
             nextSplitAxis = appPrefs.splitAxis,
-            nextShowOverlay = showMaskOverlayTint && grade.effectiveMaskLayers().isNotEmpty() && !splitEnabled,
-            nextScopeEnabled = appPrefs.scopeMode != ScopeMode.HIDDEN
+            nextShowOverlay = showMaskOverlayTint && activeMaskCount > 0 && !splitEnabled,
+            nextScopeEnabled = appPrefs.scopeMode != ScopeMode.HIDDEN,
+            nextLutsMap = lutsMap,
+            nextHighlightMatteBw = highlightBw
         )
     }
 
@@ -478,6 +498,50 @@ private fun SeeLutRootApp() {
                 },
                 onResetAll = { onGradeEdit(ColorGradeParams()) },
                 luts = availableLuts,
+                renderer = renderer,
+                renderJobs = renderJobs,
+                onOpenRenderQueue = { showRenderQueueModal = true },
+                onEnqueueBackgroundVideo = {
+                    val uri = activeUri
+                    if (uri == null) {
+                        statusMessage = "Media file unavailable"
+                    } else {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        RenderQueueManager.enqueueVideoRender(
+                            context = context,
+                            projectName = activeProject?.name ?: "SeeLUT Video",
+                            mediaUri = uri,
+                            grade = grade
+                        )
+                        showRenderQueueModal = true
+                        statusMessage = "Background render started — safe to clear Recent Apps"
+                    }
+                },
+                onEnqueueBackgroundImage = { fmt ->
+                    val uri = activeUri
+                    if (uri == null) {
+                        statusMessage = "Media file unavailable"
+                    } else {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        RenderQueueManager.enqueueImageRender(
+                            context = context,
+                            projectName = activeProject?.name ?: "SeeLUT Photo",
+                            mediaUri = uri,
+                            format = fmt,
+                            grade = grade
+                        )
+                        showRenderQueueModal = true
+                        statusMessage = "Background image render queued"
+                    }
+                },
                 presets = presets,
                 keepColorSpaceOnPresets = appPrefs.keepColorSpaceOnPresets,
                 onToggleKeepColorSpaceOnPresets = {
@@ -511,7 +575,7 @@ private fun SeeLutRootApp() {
                         statusMessage = "Baking ${cubeSize}³ 3D LUT..."
                         val baked = withContext(Dispatchers.Default) {
                             val title = "${activeProject?.name ?: "SeeLUT"}_${cubeSize}"
-                            NativeColorBridge.bakeToLut3D(grade, selectedLut1, cubeSize, title, selectedLut2)
+                            NativeColorBridge.bakeToLut3D(grade, selectedLut1, cubeSize, title, selectedLut2, lutsMap)
                         }
                         withContext(Dispatchers.IO) { repo.saveCustomLut(baked) }
                         availableLuts = (BuiltInLuts.all + repo.loadCustomLuts()).distinctBy { it.id }
@@ -525,7 +589,7 @@ private fun SeeLutRootApp() {
                         val res = withContext(Dispatchers.Default) {
                             val full = MediaExporter.loadUserBitmap(context, activeUri, maxDim = 0)
                                 ?: return@withContext Result.failure(IllegalStateException("Source image unavailable"))
-                            val graded = renderer.renderSync(full, grade, selectedLut1, -1f, false, selectedLut2)
+                            val graded = renderer.renderSync(full, grade, selectedLut1, -1f, false, selectedLut2, lutsMap = lutsMap)
                             MediaExporter.saveImageToGallery(context, graded, fmt, "SeeLUT")
                         }
                         statusMessage = res.fold(
@@ -551,6 +615,7 @@ private fun SeeLutRootApp() {
                                 params = grade,
                                 lut = selectedLut1,
                                 lut2 = selectedLut2,
+                                lutsMap = lutsMap,
                                 onProgress = { p -> exportProgress = p }
                             )
                         }
@@ -571,7 +636,7 @@ private fun SeeLutRootApp() {
                         val res = withContext(Dispatchers.Default) {
                             val rawFrame = VideoEngine.extractFrame(context, activeUri, posMs, exact = true, maxDim = 0)
                                 ?: return@withContext Result.failure(IllegalStateException("Unable to extract video frame"))
-                            val graded = renderer.renderSync(rawFrame, grade, selectedLut1, -1f, false, selectedLut2, timeSec = posMs / 1000f)
+                            val graded = renderer.renderSync(rawFrame, grade, selectedLut1, -1f, false, selectedLut2, timeSec = posMs / 1000f, lutsMap = lutsMap)
                             MediaExporter.saveImageToGallery(context, graded, ExportImageFormat.PNG, "SeeLUT")
                         }
                         statusMessage = res.fold(
@@ -716,6 +781,8 @@ private fun SeeLutRootApp() {
                                 onPickVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                                 onPickFiles = { lutOrMediaPicker.launch(arrayOf("*/*")) },
                                 onOpenSettings = { showSettingsModal = true },
+                                renderJobs = renderJobs,
+                                onOpenRenderQueue = { showRenderQueueModal = true },
                                 glassConfig = effectiveGlass,
                                 colorAccurateMode = colorAccurateMode,
                                 reduceMotion = reduceMotion
@@ -822,6 +889,15 @@ private fun SeeLutRootApp() {
                     }
                 },
                 onDismiss = { showSettingsModal = false }
+            )
+        }
+
+        if (showRenderQueueModal) {
+            RenderQueueModalSheet(
+                jobs = renderJobs,
+                glassConfig = effectiveGlass,
+                colorAccurateMode = colorAccurateMode,
+                onDismiss = { showRenderQueueModal = false }
             )
         }
     }

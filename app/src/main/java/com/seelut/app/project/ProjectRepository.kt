@@ -574,6 +574,9 @@ class ProjectRepository(private val context: Context) {
                 })
             }
         })
+        if (g.nodeWorkflow.enabled && g.nodeWorkflow.nodes.isNotEmpty()) {
+            put("nodeWorkflow", nodeGraphToJson(g.nodeWorkflow))
+        }
     }
 
     fun gradeFromJson(o: JSONObject): ColorGradeParams {
@@ -758,8 +761,109 @@ class ProjectRepository(private val context: Context) {
             lutStackEnabled = o.optBoolean("lutStackEnabled", false),
             lut2Id = o.optString("lut2Id").takeIf { it.isNotBlank() },
             lut2Name = o.optString("lut2Name").takeIf { it.isNotBlank() },
-            lut2Intensity = o.optDouble("lut2Intensity", 0.65).toFloat()
+            lut2Intensity = o.optDouble("lut2Intensity", 0.65).toFloat(),
+            nodeWorkflow = o.optJSONObject("nodeWorkflow")?.let { nodeGraphFromJson(it) } ?: ColorNodeGraph()
         )
+    }
+
+    private fun nodeGraphToJson(g: ColorNodeGraph): JSONObject = JSONObject().apply {
+        put("enabled", g.enabled)
+        put("selected", g.selectedNodeId)
+        put("nodes", JSONArray().apply { g.nodes.forEach { put(nodeToJson(it)) } })
+        put("links", JSONArray().apply { g.links.forEach { put(linkToJson(it)) } })
+    }
+
+    private fun nodeToJson(n: ColorWorkflowNode): JSONObject = JSONObject().apply {
+        put("id", n.id)
+        put("idx", n.indexNumber)
+        put("type", n.type.name)
+        put("label", n.label)
+        put("x", n.posX.toDouble())
+        put("y", n.posY.toDouble())
+        put("bypass", n.bypassed)
+        put("solo", n.soloHighlight)
+        put("op", n.nodeOpacity.toDouble())
+        put("kGain", n.keyGain.toDouble())
+        put("kOff", n.keyOffset.toDouble())
+        put("kInv", n.keyInvert)
+        put("blend", n.blendMode.name)
+        put("kOp", n.keyMixOp.name)
+        put("splCh", n.splitChannel.name)
+        put("splYc", n.splitYCbCr)
+        put("params", gradeToJson(n.params.copy(nodeWorkflow = ColorNodeGraph())))
+        if (n.subNodes.isNotEmpty()) {
+            put("subNodes", JSONArray().apply { n.subNodes.forEach { put(nodeToJson(it)) } })
+            put("subLinks", JSONArray().apply { n.subLinks.forEach { put(linkToJson(it)) } })
+        }
+    }
+
+    private fun linkToJson(l: ColorNodeLink): JSONObject = JSONObject().apply {
+        put("id", l.id)
+        put("from", l.fromNodeId)
+        put("to", l.toNodeId)
+        put("pin", l.pinType.name)
+        put("slot", l.toSlot)
+    }
+
+    private fun nodeGraphFromJson(o: JSONObject): ColorNodeGraph {
+        val nodesArr = o.optJSONArray("nodes")
+        val linksArr = o.optJSONArray("links")
+        return ColorNodeGraph(
+            enabled = o.optBoolean("enabled", false),
+            selectedNodeId = o.optString("selected", "n1"),
+            nodes = nodesListFromJson(nodesArr),
+            links = linksListFromJson(linksArr)
+        )
+    }
+
+    private fun nodesListFromJson(arr: JSONArray?): List<ColorWorkflowNode> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val n = arr.optJSONObject(i) ?: continue
+                add(
+                    ColorWorkflowNode(
+                        id = n.optString("id", "n$i"),
+                        indexNumber = n.optInt("idx", i),
+                        type = runCatching { ColorNodeType.valueOf(n.optString("type")) }.getOrDefault(ColorNodeType.SERIAL),
+                        label = n.optString("label", "Node $i"),
+                        posX = n.optDouble("x", 0.0).toFloat(),
+                        posY = n.optDouble("y", 0.0).toFloat(),
+                        bypassed = n.optBoolean("bypass", false),
+                        soloHighlight = n.optBoolean("solo", false),
+                        nodeOpacity = n.optDouble("op", 1.0).toFloat(),
+                        keyGain = n.optDouble("kGain", 1.0).toFloat(),
+                        keyOffset = n.optDouble("kOff", 0.0).toFloat(),
+                        keyInvert = n.optBoolean("kInv", false),
+                        blendMode = runCatching { NodeBlendMode.valueOf(n.optString("blend")) }.getOrDefault(NodeBlendMode.NORMAL),
+                        keyMixOp = runCatching { KeyMixOp.valueOf(n.optString("kOp")) }.getOrDefault(KeyMixOp.ADD),
+                        splitChannel = runCatching { NodeSplitChannel.valueOf(n.optString("splCh")) }.getOrDefault(NodeSplitChannel.LUMA),
+                        splitYCbCr = n.optBoolean("splYc", false),
+                        params = n.optJSONObject("params")?.let { gradeFromJson(it) } ?: ColorGradeParams(),
+                        subNodes = nodesListFromJson(n.optJSONArray("subNodes")),
+                        subLinks = linksListFromJson(n.optJSONArray("subLinks"))
+                    )
+                )
+            }
+        }
+    }
+
+    private fun linksListFromJson(arr: JSONArray?): List<ColorNodeLink> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val l = arr.optJSONObject(i) ?: continue
+                add(
+                    ColorNodeLink(
+                        id = l.optString("id", "l_$i"),
+                        fromNodeId = l.optString("from"),
+                        toNodeId = l.optString("to"),
+                        pinType = runCatching { NodePinType.valueOf(l.optString("pin")) }.getOrDefault(NodePinType.RGB),
+                        toSlot = l.optInt("slot", 0)
+                    )
+                )
+            }
+        }
     }
 
     private fun wheelToJson(w: ColorWheelValue): JSONObject = JSONObject().apply {

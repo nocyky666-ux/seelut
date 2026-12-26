@@ -27,6 +27,7 @@ import com.seelut.app.color.GlShaderHelpers
 import com.seelut.app.color.GlesColorRenderer
 import com.seelut.app.color.Lut3D
 import com.seelut.app.color.MaskShapeType
+import com.seelut.app.color.NodeGraphGlExecutor
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -129,6 +130,8 @@ object VideoEngine {
         params: ColorGradeParams,
         lut: Lut3D?,
         lut2: Lut3D? = null,
+        lutsMap: Map<String, Lut3D> = emptyMap(),
+        isCancelled: () -> Boolean = { false },
         onProgress: (Float) -> Unit
     ): Result<String> = runCatching {
         requireNotNull(uri) { "No video selected for export" }
@@ -177,7 +180,7 @@ object VideoEngine {
             encoder.start()
 
             eglHelper = runCatching {
-                EncoderSurfaceGlHelper(context, inputSurface, encW, encH, params, lut, lut2)
+                EncoderSurfaceGlHelper(context, inputSurface, encW, encH, params, lut, lut2, lutsMap)
             }.getOrNull()
 
             muxer = MediaMuxer(tempOutFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -227,6 +230,7 @@ object VideoEngine {
 
             var lastGoodFrame: Bitmap? = null
             for (frameIdx in 0 until totalFrames) {
+                if (isCancelled()) error("Export cancelled")
                 val targetPtsUs = if (frameIdx == totalFrames - 1) exactDurationUs else frameIdx * frameStepUs
                 val extracted = retriever.getScaledFrameAtTime(targetPtsUs, MediaMetadataRetriever.OPTION_CLOSEST, encW, encH)
                 val frameBmp = if (extracted != null) {
@@ -253,7 +257,8 @@ object VideoEngine {
                             splitBeforeX = -1f,
                             includeMaskOverlay = false,
                             lut2 = lut2,
-                            timeSec = submitPtsUs / 1_000_000f
+                            timeSec = submitPtsUs / 1_000_000f,
+                            lutsMap = lutsMap
                         )
                         val canvas: Canvas = inputSurface.lockHardwareCanvas()
                         try {
@@ -315,9 +320,11 @@ object VideoEngine {
             runCatching { muxer?.release() }
         }
 
-        val savedLabel = publishMp4ToMovies(context, tempOutFile)
-        tempOutFile.delete()
-        savedLabel
+        try {
+            publishMp4ToMovies(context, tempOutFile)
+        } finally {
+            runCatching { tempOutFile.delete() }
+        }
     }
 
     private fun ensureSoftwareArgb8888(bmp: Bitmap): Bitmap {
@@ -395,12 +402,16 @@ private class EncoderSurfaceGlHelper(
     private val height: Int,
     private val params: ColorGradeParams,
     private val lut1: Lut3D?,
-    lut2: Lut3D?
+    lut2: Lut3D?,
+    private val lutsMap: Map<String, Lut3D> = emptyMap()
 ) {
     private val eglDisplay: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val eglContext: EGLContext
     private val eglSurface: EGLSurface
     private val prog = com.seelut.app.color.GlShaderHelpers.buildProgram(context, useOesVideo = false)
+    private val nodeExecutor: NodeGraphGlExecutor? = if (!params.nodeWorkflow.isEffectivelyEmpty()) {
+        runCatching { NodeGraphGlExecutor(context) }.getOrNull()
+    } else null
     private val vao: Int
     private val vbo: Int
     private val sourceTex: Int
@@ -463,6 +474,35 @@ private class EncoderSurfaceGlHelper(
 
     fun drawFrame(frameBmp: Bitmap, ptsUs: Long) {
         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+        val exec = nodeExecutor
+        if (exec != null) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, frameBmp, 0)
+            exec.renderGraph(
+                pipeline2d = prog,
+                targetVao = vao,
+                isOesSource = false,
+                sourceProgram = prog,
+                sourceTexId = sourceTex,
+                texMatrix = GlShaderHelpers.IDENTITY_MATRIX,
+                targetFbo = 0,
+                width = width,
+                height = height,
+                rootParams = params,
+                lutsMap = lutsMap,
+                fallbackLut1 = lut1,
+                fallbackLut2 = activeLut2,
+                splitPos = -1f,
+                splitAxis = 0,
+                includeMaskOverlay = false,
+                highlightMatteBw = false,
+                timeSec = ptsUs / 1_000_000f
+            )
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsUs * 1000L)
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+            return
+        }
         GLES30.glViewport(0, 0, width, height)
         GLES30.glUseProgram(prog.program)
 
@@ -501,6 +541,7 @@ private class EncoderSurfaceGlHelper(
             GLES30.glDeleteBuffers(1, intArrayOf(vbo), 0)
             GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
             GLES30.glDeleteProgram(prog.program)
+            nodeExecutor?.release()
             EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             EGL14.eglDestroySurface(eglDisplay, eglSurface)
             EGL14.eglDestroyContext(eglDisplay, eglContext)

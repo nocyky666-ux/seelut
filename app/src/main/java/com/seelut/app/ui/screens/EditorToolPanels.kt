@@ -45,6 +45,7 @@ enum class EditorCategory(val label: String, @DrawableRes val iconRes: Int) {
     COLOR_TONE("Color & Tone", R.drawable.ic_sliders),
     FILM("Film", R.drawable.ic_film_palette),
     EFFECTS("Effects", R.drawable.ic_prism),
+    NODES("Nodes", R.drawable.ic_nodes),
     PRESETS("Presets", R.drawable.ic_layers),
     MASKS("Masks", R.drawable.ic_mask),
     CROP("Crop", R.drawable.ic_crop),

@@ -55,6 +55,54 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache persistent release keystore for seamless APK upgrades
+        uses: actions/cache@v4
+        with:
+          path: ~/.seelut-signing
+          key: seelut-release-keystore-v1
+
+      - name: Prepare Release Keystore (v1/v2/v3 APK Signing)
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.SEELUT_KEYSTORE_B64 }}
+          SECRET_STORE_PW: ${{ secrets.SEELUT_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.SEELUT_KEY_ALIAS }}
+          SECRET_KEY_PW: ${{ secrets.SEELUT_KEY_PASSWORD }}
+        run: |
+          mkdir -p ~/.seelut-signing
+          KEYSTORE_FILE="$HOME/.seelut-signing/seelut-release.p12"
+          if [ -n "$SECRET_KEYSTORE_B64" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+            STORE_PW="${SECRET_STORE_PW}"
+            ALIAS_NAME="${SECRET_KEY_ALIAS}"
+            KEY_PW="${SECRET_KEY_PW}"
+            echo "Using repository secret signing keystore."
+          else
+            STORE_PW="seelut_release_store_2026"
+            ALIAS_NAME="seelut_release"
+            KEY_PW="seelut_release_store_2026"
+            if [ ! -f "$KEYSTORE_FILE" ]; then
+              keytool -genkeypair -v \
+                -keystore "$KEYSTORE_FILE" \
+                -storetype PKCS12 \
+                -storepass "$STORE_PW" \
+                -alias "$ALIAS_NAME" \
+                -keypass "$KEY_PW" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=SeeLUT Studio, OU=Color Science, O=SeeLUT, L=Jakarta, C=ID"
+              echo "Generated persistent RSA-2048 release keystore in CI cache."
+            else
+              echo "Reusing cached persistent RSA-2048 release keystore."
+            fi
+          fi
+          {
+            echo "SEELUT_KEYSTORE_PATH=$KEYSTORE_FILE"
+            echo "SEELUT_KEYSTORE_PASSWORD=$STORE_PW"
+            echo "SEELUT_KEY_ALIAS=$ALIAS_NAME"
+            echo "SEELUT_KEY_PASSWORD=$KEY_PW"
+          } >> "$GITHUB_ENV"
+
       - name: Run JVM unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
@@ -68,10 +116,18 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: Build Release APK (unsigned)
+      - name: Build Signed Release APK
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Upload Debug & Release APKs
+      - name: Verify Release APK v2/v3 Signature & Certificates
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK_ROOT/build-tools/37.0.0/apksigner"
+          RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          echo "Verifying $RELEASE_APK"
+          "$APKSIGNER" verify --verbose --print-certs "$RELEASE_APK"
+
+      - name: Upload Debug & Signed Release APKs
         uses: actions/upload-artifact@v4
         with:
           name: seelut-phase1-apks

@@ -486,10 +486,41 @@ data class ColorGradeParams(
     val lutStackEnabled: Boolean = false,
     val lut2Id: String? = null,
     val lut2Name: String? = null,
-    val lut2Intensity: Float = 0.65f
+    val lut2Intensity: Float = 0.65f,
+    val nodeWorkflow: ColorNodeGraph = ColorNodeGraph()
 ) {
     fun hasActiveWheels(): Boolean =
         !liftWheel.isIdentity() || !gammaWheel.isIdentity() || !gainWheel.isIdentity() || !offsetWheel.isIdentity()
+
+    fun activeEditingGrade(): ColorGradeParams {
+        if (!nodeWorkflow.enabled) return this
+        val active = nodeWorkflow.activeEditableNode() ?: return this
+        return active.params.copy(crop = crop, nodeWorkflow = ColorNodeGraph())
+    }
+
+    fun withEditedNodeParams(nextEdited: ColorGradeParams): ColorGradeParams {
+        if (!nodeWorkflow.enabled) return nextEdited
+        val active = nodeWorkflow.activeEditableNode() ?: return copy(crop = nextEdited.crop)
+        val cleanNodeGrade = nextEdited.copy(crop = CropTransformParams(), nodeWorkflow = ColorNodeGraph())
+        val updatedNodes = nodeWorkflow.nodes.map { n ->
+            if (n.id == active.id) n.copy(params = cleanNodeGrade) else n
+        }
+        return copy(
+            crop = nextEdited.crop,
+            nodeWorkflow = nodeWorkflow.copy(nodes = updatedNodes)
+        )
+    }
+
+    fun hasNodeWorkflowEdits(): Boolean {
+        if (!nodeWorkflow.enabled) return false
+        return nodeWorkflow.nodes.any {
+            (it.type.isEditableGrade && !it.bypassed && !it.params.isIdentity()) ||
+                it.type == ColorNodeType.PARALLEL ||
+                it.type == ColorNodeType.LAYER ||
+                it.type == ColorNodeType.COMPOUND ||
+                it.type == ColorNodeType.SPLITTER
+        }
+    }
 
     fun effectiveMaskLayers(): List<MaskLayer> {
         if (maskLayers.isNotEmpty()) return maskLayers.filter { it.enabled && it.type != MaskShapeType.NONE }
@@ -559,7 +590,8 @@ data class ColorGradeParams(
             crop.isIdentity() &&
             effectiveMaskLayers().isEmpty() &&
             (lutId == null || lutIntensity == 0f) &&
-            (!lutStackEnabled || lut2Id == null || lut2Intensity == 0f)
+            (!lutStackEnabled || lut2Id == null || lut2Intensity == 0f) &&
+            !hasNodeWorkflowEdits()
     }
 
     fun hasBalanceEdits(): Boolean = temperature != 0f || tint != 0f || saturation != 0f || vibrance != 0f

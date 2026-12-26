@@ -73,7 +73,8 @@ object NativeColorBridge {
         params: ColorGradeParams,
         lut: Lut3D?,
         lut2: Lut3D? = null,
-        includeMaskOverlay: Boolean = false
+        includeMaskOverlay: Boolean = false,
+        lutsMap: Map<String, Lut3D> = emptyMap()
     ): Boolean {
         val basic = params.toBasicFloatArray()
         val wheels = params.toWheelsFloatArray()
@@ -83,7 +84,9 @@ object NativeColorBridge {
         val activeLut2 = if (params.lutStackEnabled) lut2 else null
 
         val hasMasks = params.effectiveMaskLayers().isNotEmpty()
-        if (isNativeLoaded && !hasMasks && params.crop.isIdentity() && params.effects.isIdentity() && params.details.isIdentity()) {
+        if (isNativeLoaded && params.nodeWorkflow.isEffectivelyEmpty() &&
+            !hasMasks && params.crop.isIdentity() && params.effects.isIdentity() && params.details.isIdentity()
+        ) {
             val rc = nativeGradeBitmap(
                 src,
                 dst,
@@ -104,7 +107,7 @@ object NativeColorBridge {
         val h = src.height
         val pixels = IntArray(w * h)
         src.getPixels(pixels, 0, w, 0, 0, w, h)
-        gradeArgbPixelsKotlin(pixels, w, h, params, lut, activeLut2, includeMaskOverlay)
+        gradeArgbPixelsKotlin(pixels, w, h, params, lut, activeLut2, includeMaskOverlay, lutsMap)
         dst.setPixels(pixels, 0, w, 0, 0, w, h)
         return true
     }
@@ -114,15 +117,26 @@ object NativeColorBridge {
         baseLut: Lut3D?,
         outSize: Int,
         title: String,
-        lut2: Lut3D? = null
+        lut2: Lut3D? = null,
+        lutsMap: Map<String, Lut3D> = emptyMap()
     ): Lut3D {
         require(outSize in setOf(17, 33, 64, 65)) { "Supported LUT sizes are 17, 33, 64, or 65" }
+        val activeLut2 = if (params.lutStackEnabled) lut2 else null
+        if (!params.nodeWorkflow.isEffectivelyEmpty()) {
+            val rgb = bakeNodeGraphToLut3DKotlin(params, baseLut, outSize, activeLut2, lutsMap)
+            return Lut3D(
+                id = "baked_${title.lowercase().replace(Regex("[^a-z0-9]+"), "_")}_${System.currentTimeMillis()}",
+                title = title,
+                category = "My LUTs",
+                size = outSize,
+                rgb = rgb
+            )
+        }
         val basic = params.toBasicFloatArray()
         val wheels = params.toWheelsFloatArray()
         val hsl = params.toHslFloatArray()
         val extra = params.toExtraFloatArray()
         val curves = params.buildCurveRgbaBytes()
-        val activeLut2 = if (params.lutStackEnabled) lut2 else null
 
         val nativeBaked = if (isNativeLoaded) {
             nativeBakeLut3D(
@@ -150,6 +164,46 @@ object NativeColorBridge {
         )
     }
 
+    private fun bakeNodeGraphToLut3DKotlin(
+        params: ColorGradeParams,
+        baseLut: Lut3D?,
+        outSize: Int,
+        lut2: Lut3D?,
+        lutsMap: Map<String, Lut3D>
+    ): FloatArray {
+        val plan = NodeGraphCpuEvaluator.compile(params.nodeWorkflow)
+        val result = FloatArray(outSize * outSize * outSize * 3)
+        val denom = (outSize - 1).toFloat()
+        val outRgba = FloatArray(4)
+        for (ib in 0 until outSize) {
+            val b = ib / denom
+            for (ig in 0 until outSize) {
+                val g = ig / denom
+                for (ir in 0 until outSize) {
+                    val r = ir / denom
+                    NodeGraphCpuEvaluator.evaluatePixel(
+                        plan = plan,
+                        u = 0.5f,
+                        v = 0.5f,
+                        aspect = 1f,
+                        srcR = r,
+                        srcG = g,
+                        srcB = b,
+                        lutsMap = lutsMap,
+                        fallbackLut1 = baseLut,
+                        fallbackLut2 = lut2,
+                        outRgba = outRgba
+                    )
+                    val idx = ((ib * outSize + ig) * outSize + ir) * 3
+                    result[idx + 0] = outRgba[0]
+                    result[idx + 1] = outRgba[1]
+                    result[idx + 2] = outRgba[2]
+                }
+            }
+        }
+        return result
+    }
+
     fun gradeArgbPixelsKotlin(
         pixels: IntArray,
         width: Int,
@@ -157,8 +211,53 @@ object NativeColorBridge {
         params: ColorGradeParams,
         lut: Lut3D?,
         lut2: Lut3D? = null,
-        includeMaskOverlay: Boolean = false
+        includeMaskOverlay: Boolean = false,
+        lutsMap: Map<String, Lut3D> = emptyMap()
     ) {
+        if (!params.nodeWorkflow.isEffectivelyEmpty()) {
+            val plan = NodeGraphCpuEvaluator.compile(params.nodeWorkflow)
+            val drawMaps = HashMap<String, FloatArray>()
+            plan.ordered.forEach { n ->
+                val dLayer = n.params.effectiveMaskLayers().firstOrNull { it.type == MaskShapeType.DRAW }
+                if (dLayer != null) {
+                    drawMaps[n.id] = rasterizeDrawMaskAlpha(dLayer, 256, 256)
+                }
+            }
+            val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
+            val outRgba = FloatArray(4)
+            for (y in 0 until height) {
+                val v = (y + 0.5f) / height.toFloat()
+                for (x in 0 until width) {
+                    val u = (x + 0.5f) / width.toFloat()
+                    val i = y * width + x
+                    val argb = pixels[i]
+                    val a = (argb ushr 24) and 0xFF
+                    val r = ((argb ushr 16) and 0xFF) / 255f
+                    val g = ((argb ushr 8) and 0xFF) / 255f
+                    val b = (argb and 0xFF) / 255f
+                    NodeGraphCpuEvaluator.evaluatePixel(
+                        plan = plan,
+                        u = u,
+                        v = v,
+                        aspect = aspect,
+                        srcR = r,
+                        srcG = g,
+                        srcB = b,
+                        lutsMap = lutsMap,
+                        fallbackLut1 = lut,
+                        fallbackLut2 = lut2,
+                        outRgba = outRgba,
+                        spatialDrawMaps = drawMaps,
+                        drawSize = 256
+                    )
+                    val ir = (outRgba[0] * 255f).roundToInt().coerceIn(0, 255)
+                    val ig = (outRgba[1] * 255f).roundToInt().coerceIn(0, 255)
+                    val ib = (outRgba[2] * 255f).roundToInt().coerceIn(0, 255)
+                    pixels[i] = (a shl 24) or (ir shl 16) or (ig shl 8) or ib
+                }
+            }
+            return
+        }
         val curves = params.buildCurveRgbaBytes()
         val out = FloatArray(3)
         val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()

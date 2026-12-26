@@ -33,6 +33,7 @@ class GlesColorRenderer(private val context: Context) {
     private var glFailed = false
 
     private var pipeline: GlPipelineProgram? = null
+    private var nodeExecutor: NodeGraphGlExecutor? = null
     private var vao = 0
     private var vbo = 0
     private var sourceTex = 0
@@ -64,7 +65,8 @@ class GlesColorRenderer(private val context: Context) {
         includeMaskOverlay: Boolean = false,
         lut2: Lut3D? = null,
         splitAxis: Int = 0,
-        timeSec: Float = 0f
+        timeSec: Float = 0f,
+        lutsMap: Map<String, Lut3D> = emptyMap()
     ): Bitmap {
         val rgbaSource = if (source.config == Bitmap.Config.ARGB_8888) {
             source
@@ -74,13 +76,71 @@ class GlesColorRenderer(private val context: Context) {
         if (glExecutor.isShutdown) return rgbaSource
         return try {
             glExecutor.submit(Callable {
-                renderOnGlThread(rgbaSource, params, lut, splitBeforeX, includeMaskOverlay, lut2, splitAxis, timeSec)
+                renderOnGlThread(rgbaSource, params, lut, splitBeforeX, includeMaskOverlay, lut2, splitAxis, timeSec, lutsMap)
             }).get()
         } catch (_: RejectedExecutionException) {
             rgbaSource
         } catch (_: Throwable) {
-            fallbackCpuRender(rgbaSource, params, lut, splitBeforeX, includeMaskOverlay, lut2, splitAxis)
+            fallbackCpuRender(rgbaSource, params, lut, splitBeforeX, includeMaskOverlay, lut2, splitAxis, lutsMap)
         }
+    }
+
+    fun renderNodeThumbnailsSync(
+        sourceThumb: Bitmap,
+        params: ColorGradeParams,
+        lutsMap: Map<String, Lut3D>
+    ): Map<String, Bitmap> {
+        if (params.nodeWorkflow.isEffectivelyEmpty() || glExecutor.isShutdown) return emptyMap()
+        val rgbaSource = if (sourceThumb.config == Bitmap.Config.ARGB_8888) {
+            sourceThumb
+        } else {
+            sourceThumb.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        return runCatching {
+            glExecutor.submit(Callable<Map<String, Bitmap>> {
+                ensureGlInitialized()
+                val prog = pipeline
+                val exec = nodeExecutor
+                if (glFailed || prog == null || exec == null) return@Callable emptyMap()
+                val w = rgbaSource.width.coerceAtLeast(16)
+                val h = rgbaSource.height.coerceAtLeast(16)
+                ensureSourceTexture(rgbaSource)
+                ensureFboSize(w, h)
+                val outMap = HashMap<String, Bitmap>()
+                val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+                exec.renderGraph(
+                    pipeline2d = prog,
+                    targetVao = vao,
+                    isOesSource = false,
+                    sourceProgram = prog,
+                    sourceTexId = sourceTex,
+                    texMatrix = GlShaderHelpers.IDENTITY_MATRIX,
+                    targetFbo = fbo,
+                    width = w,
+                    height = h,
+                    rootParams = params,
+                    lutsMap = lutsMap,
+                    fallbackLut1 = params.lutId?.let { lutsMap[it] },
+                    fallbackLut2 = params.lut2Id?.let { lutsMap[it] },
+                    splitPos = -1f,
+                    splitAxis = 0,
+                    includeMaskOverlay = false,
+                    highlightMatteBw = false,
+                    timeSec = 0f,
+                    captureThumbnailFboCallback = { nodeId, nodeFbo ->
+                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, nodeFbo)
+                        buf.rewind()
+                        GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+                        buf.rewind()
+                        outMap[nodeId] = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                            copyPixelsFromBuffer(buf)
+                        }
+                    }
+                )
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                outMap
+            }).get()
+        }.getOrDefault(emptyMap())
     }
 
     private fun renderOnGlThread(
@@ -91,12 +151,13 @@ class GlesColorRenderer(private val context: Context) {
         includeMaskOverlay: Boolean,
         lut2: Lut3D?,
         splitAxis: Int,
-        timeSec: Float
+        timeSec: Float,
+        lutsMap: Map<String, Lut3D>
     ): Bitmap {
         ensureGlInitialized()
         val prog = pipeline
         if (glFailed || prog == null) {
-            return fallbackCpuRender(source, params, lut, splitPos, includeMaskOverlay, lut2, splitAxis)
+            return fallbackCpuRender(source, params, lut, splitPos, includeMaskOverlay, lut2, splitAxis, lutsMap)
         }
 
         return try {
@@ -104,43 +165,68 @@ class GlesColorRenderer(private val context: Context) {
             val h = source.height
             ensureSourceTexture(source)
             ensureFboSize(w, h)
-            ensureCurveTexture(params.buildCurveRgbaBytes())
-            ensureLutTexture(lut, isSecondary = false)
             val activeLut2 = if (params.lutStackEnabled) lut2 else null
-            ensureLutTexture(activeLut2, isSecondary = true)
-            ensureDrawMaskTexture(params.effectiveMaskLayers().firstOrNull { it.type == MaskShapeType.DRAW })
 
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
-            GLES30.glViewport(0, 0, w, h)
-            GLES30.glUseProgram(prog.program)
+            if (!params.nodeWorkflow.isEffectivelyEmpty() && nodeExecutor != null) {
+                nodeExecutor!!.renderGraph(
+                    pipeline2d = prog,
+                    targetVao = vao,
+                    isOesSource = false,
+                    sourceProgram = prog,
+                    sourceTexId = sourceTex,
+                    texMatrix = GlShaderHelpers.IDENTITY_MATRIX,
+                    targetFbo = fbo,
+                    width = w,
+                    height = h,
+                    rootParams = params,
+                    lutsMap = lutsMap,
+                    fallbackLut1 = lut,
+                    fallbackLut2 = activeLut2,
+                    splitPos = splitPos,
+                    splitAxis = splitAxis,
+                    includeMaskOverlay = includeMaskOverlay,
+                    highlightMatteBw = false,
+                    timeSec = timeSec
+                )
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+            } else {
+                ensureCurveTexture(params.buildCurveRgbaBytes())
+                ensureLutTexture(lut, isSecondary = false)
+                ensureLutTexture(activeLut2, isSecondary = true)
+                ensureDrawMaskTexture(params.effectiveMaskLayers().firstOrNull { it.type == MaskShapeType.DRAW })
 
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTex)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lut2Tex)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, drawMaskTex)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+                GLES30.glViewport(0, 0, w, h)
+                GLES30.glUseProgram(prog.program)
 
-            prog.bindUniforms(
-                width = w,
-                height = h,
-                texMatrix = GlShaderHelpers.IDENTITY_MATRIX,
-                params = params,
-                lut = lut,
-                lut2 = activeLut2,
-                splitPos = splitPos,
-                splitAxis = splitAxis,
-                includeMaskOverlay = includeMaskOverlay,
-                timeSec = timeSec
-            )
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTex)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lut2Tex)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, drawMaskTex)
 
-            GLES30.glBindVertexArray(vao)
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-            GLES30.glBindVertexArray(0)
+                prog.bindUniforms(
+                    width = w,
+                    height = h,
+                    texMatrix = GlShaderHelpers.IDENTITY_MATRIX,
+                    params = params,
+                    lut = lut,
+                    lut2 = activeLut2,
+                    splitPos = splitPos,
+                    splitAxis = splitAxis,
+                    includeMaskOverlay = includeMaskOverlay,
+                    timeSec = timeSec
+                )
+
+                GLES30.glBindVertexArray(vao)
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                GLES30.glBindVertexArray(0)
+            }
 
             val neededBytes = w * h * 4
             var buf = readbackBuffer
@@ -156,7 +242,7 @@ class GlesColorRenderer(private val context: Context) {
             Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(buf) }
         } catch (_: Throwable) {
             glFailed = true
-            fallbackCpuRender(source, params, lut, splitPos, includeMaskOverlay, lut2, splitAxis)
+            fallbackCpuRender(source, params, lut, splitPos, includeMaskOverlay, lut2, splitAxis, lutsMap)
         }
     }
 
@@ -167,10 +253,11 @@ class GlesColorRenderer(private val context: Context) {
         splitPos: Float,
         includeMaskOverlay: Boolean,
         lut2: Lut3D?,
-        splitAxis: Int
+        splitAxis: Int,
+        lutsMap: Map<String, Lut3D> = emptyMap()
     ): Bitmap {
         val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        NativeColorBridge.gradeBitmap(source, out, params, lut, lut2, includeMaskOverlay)
+        NativeColorBridge.gradeBitmap(source, out, params, lut, lut2, includeMaskOverlay, lutsMap)
         if (splitPos in 0f..1f) {
             if (splitAxis == 0) {
                 val col = (source.width * splitPos).toInt().coerceIn(0, source.width)
@@ -222,6 +309,7 @@ class GlesColorRenderer(private val context: Context) {
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) throw IllegalStateException("eglMakeCurrent failed")
 
             pipeline = GlShaderHelpers.buildProgram(context, useOesVideo = false)
+            nodeExecutor = runCatching { NodeGraphGlExecutor(context) }.getOrNull()
             createQuadBuffers()
             createTexturesAndFbo()
             glReady = true
@@ -308,6 +396,7 @@ class GlesColorRenderer(private val context: Context) {
                 GLES30.glDeleteBuffers(1, intArrayOf(vbo), 0)
                 GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
                 pipeline?.let { GLES30.glDeleteProgram(it.program) }
+                nodeExecutor?.release()
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 EGL14.eglDestroySurface(eglDisplay, eglSurface)
                 EGL14.eglDestroyContext(eglDisplay, eglContext)

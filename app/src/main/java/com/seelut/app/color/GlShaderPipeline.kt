@@ -53,6 +53,7 @@ internal class GlPipelineProgram(val program: Int) {
 
     private val uSplitPos = GLES30.glGetUniformLocation(program, "uSplitPos")
     private val uSplitAxis = GLES30.glGetUniformLocation(program, "uSplitAxis")
+    private val uAlphaMode = GLES30.glGetUniformLocation(program, "uAlphaMode")
     private val uHslShifts = GLES30.glGetUniformLocation(program, "uHslShifts")
     private val uExtra = GLES30.glGetUniformLocation(program, "uExtra")
     private val uEffects = GLES30.glGetUniformLocation(program, "uEffects")
@@ -79,7 +80,8 @@ internal class GlPipelineProgram(val program: Int) {
         splitPos: Float,
         splitAxis: Int,
         includeMaskOverlay: Boolean,
-        timeSec: Float
+        timeSec: Float,
+        alphaMode: Int = 0
     ) {
         GLES30.glUniform1i(uSourceTex, 0)
         GLES30.glUniform1i(uCurveTex, 1)
@@ -124,6 +126,7 @@ internal class GlPipelineProgram(val program: Int) {
 
         GLES30.glUniform1f(uSplitPos, splitPos)
         GLES30.glUniform1i(uSplitAxis, splitAxis)
+        GLES30.glUniform1i(uAlphaMode, alphaMode)
 
         GLES30.glUniform3fv(uHslShifts, 8, params.toHslFloatArray(), 0)
         GLES30.glUniform1fv(uExtra, 130, params.toExtraFloatArray(), 0)
@@ -243,6 +246,26 @@ void main() {
         }
         GLES30.glDeleteShader(vs)
         throw lastError ?: IllegalStateException("Shader build failed")
+    }
+
+    fun buildRawProgram(context: Context, rawResId: Int): Int {
+        val fragSrc = context.resources.openRawResource(rawResId).bufferedReader().use { it.readText() }
+        val vs = compileShader(GLES30.GL_VERTEX_SHADER, STAGE_VERTEX_SHADER)
+        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragSrc)
+        val program = GLES30.glCreateProgram()
+        GLES30.glAttachShader(program, vs)
+        GLES30.glAttachShader(program, fs)
+        GLES30.glLinkProgram(program)
+        val status = IntArray(1)
+        GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, status, 0)
+        GLES30.glDeleteShader(vs)
+        GLES30.glDeleteShader(fs)
+        if (status[0] == 0) {
+            val log = GLES30.glGetProgramInfoLog(program)
+            GLES30.glDeleteProgram(program)
+            throw IllegalStateException("Raw shader link failed: $log")
+        }
+        return program
     }
 
     private fun compileShader(type: Int, src: String): Int {

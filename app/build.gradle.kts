@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -16,8 +18,8 @@ android {
         applicationId = "com.seelut.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "2.1.0-rust"
+        versionCode = 3
+        versionName = "2.2.0-davinci-rust"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -26,14 +28,42 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val releaseKeystorePath = System.getenv("SEELUT_KEYSTORE_PATH")
+        ?: (project.findProperty("SEELUT_KEYSTORE_PATH") as? String)
+    val releaseKeystoreFile = releaseKeystorePath?.let { File(it) }?.takeIf { it.exists() }
+
+    signingConfigs {
+        if (releaseKeystoreFile != null) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = System.getenv("SEELUT_KEYSTORE_PASSWORD")
+                    ?: (project.findProperty("SEELUT_KEYSTORE_PASSWORD") as? String)
+                    ?: "seelut_release_store"
+                keyAlias = System.getenv("SEELUT_KEY_ALIAS")
+                    ?: (project.findProperty("SEELUT_KEY_ALIAS") as? String)
+                    ?: "seelut_release"
+                keyPassword = System.getenv("SEELUT_KEY_PASSWORD")
+                    ?: (project.findProperty("SEELUT_KEY_PASSWORD") as? String)
+                    ?: "seelut_release_store"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
             isMinifyEnabled = false
         }
         release {
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            if (releaseKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -6,8 +6,15 @@
         android:glEsVersion="0x00030000"
         android:required="true" />
 
+    <!-- Strictly least-privilege permissions: zero INTERNET, zero broad storage, zero telemetry -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -15,15 +22,30 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.SeeLUT"
         tools:targetApi="33">
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Persistent Local Render Engine surviving swipe-away from Recent Apps -->
+        <service
+            android:name=".render.LocalRenderService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing|dataSync"
+            android:stopWithTask="false" />
+
+        <receiver
+            android:name=".render.RenderActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
     </application>
 
 </manifest>
