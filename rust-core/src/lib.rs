@@ -4,8 +4,8 @@ pub mod color_core;
 
 use std::ffi::c_void;
 use color_core::{
-    bake_lut3d_parallel, compute_scopes_flat, grade_rgba8_image_parallel, rasterize_draw_mask_rgba,
-    BasicGradeParams,
+    analyze_color_signature_flat, bake_lut3d_parallel, compute_scopes_flat,
+    grade_rgba8_image_parallel, rasterize_draw_mask_rgba, BasicGradeParams,
 };
 
 type JniEnv = *const *const *const c_void;
@@ -526,6 +526,33 @@ pub unsafe extern "C" fn Java_com_seelut_app_color_NativeColorBridge_nativeCompu
     let out = jni_new_float_array(env, scopes.len() as JSize);
     if !out.is_null() {
         jni_set_float_region(env, out, 0, scopes.len() as JSize, scopes.as_ptr());
+    }
+    out
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_seelut_app_color_NativeColorBridge_nativeAnalyzeColorSignature(
+    env: JniEnv,
+    _thiz: JObject,
+    rgba_bytes: JByteArray,
+    width: JInt,
+    height: JInt,
+) -> JFloatArray {
+    if env.is_null() || rgba_bytes.is_null() || width <= 0 || height <= 0 {
+        return std::ptr::null_mut();
+    }
+    let len = jni_get_array_length(env, rgba_bytes).max(0) as usize;
+    let ptr = jni_get_byte_elements(env, rgba_bytes);
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    let slice = std::slice::from_raw_parts(ptr as *const u8, len);
+    let sig = analyze_color_signature_flat(slice, width as usize, height as usize);
+    jni_release_byte_elements(env, rgba_bytes, ptr);
+
+    let out = jni_new_float_array(env, sig.len() as JSize);
+    if !out.is_null() {
+        jni_set_float_region(env, out, 0, sig.len() as JSize, sig.as_ptr());
     }
     out
 }

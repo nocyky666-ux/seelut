@@ -67,6 +67,12 @@ object NativeColorBridge {
         height: Int
     ): FloatArray?
 
+    private external fun nativeAnalyzeColorSignature(
+        rgbaBytes: ByteArray,
+        width: Int,
+        height: Int
+    ): FloatArray?
+
     fun gradeBitmap(
         src: Bitmap,
         dst: Bitmap,
@@ -415,6 +421,122 @@ object NativeColorBridge {
     fun computeScopesNative(rgba: ByteArray, w: Int, h: Int): FloatArray? {
         if (!isNativeLoaded || w <= 0 || h <= 0 || rgba.size < w * h * 4) return null
         return runCatching { nativeComputeScopes(rgba, w, h) }.getOrNull()
+    }
+
+    fun analyzeColorSignature(rgba: ByteArray, w: Int, h: Int): FloatArray {
+        if (isNativeLoaded && w >= 2 && h >= 2 && rgba.size >= w * h * 4) {
+            runCatching { nativeAnalyzeColorSignature(rgba, w, h) }.getOrNull()?.let {
+                if (it.size == 68) return it
+            }
+        }
+        return analyzeColorSignatureKotlin(rgba, w, h)
+    }
+
+    fun analyzeColorSignatureKotlin(rgba: ByteArray, w: Int, h: Int): FloatArray {
+        val out = FloatArray(68)
+        if (w < 2 || h < 2 || rgba.size < w * h * 4) return out
+        val lumaHist = IntArray(256)
+        val satHist = IntArray(128)
+        var lumaSum = 0.0; var lumaSqSum = 0.0; var logSum = 0.0
+        val shSum = DoubleArray(3); var shCnt = 0L
+        val midSum = DoubleArray(3); var midCnt = 0L
+        val hiSum = DoubleArray(3); var hiCnt = 0L
+        val gSum = DoubleArray(3); var satSum = 0.0
+        val bwSum = DoubleArray(8); val bhSum = DoubleArray(8)
+        val bsSum = DoubleArray(8); val blSum = DoubleArray(8)
+        var centerLuma = 0.0; var centerCnt = 0L
+        var cornerLuma = 0.0; var cornerCnt = 0L
+        var gradSum = 0.0; var lapSum = 0.0
+        val n = (w * h).toDouble()
+
+        for (y in 0 until h) {
+            val ny = y.toFloat() / h
+            for (x in 0 until w) {
+                val nx = x.toFloat() / w
+                val p = (y * w + x) * 4
+                val r = (rgba[p].toInt() and 0xFF) / 255f
+                val g = (rgba[p + 1].toInt() and 0xFF) / 255f
+                val b = (rgba[p + 2].toInt() and 0xFF) / 255f
+                val yv = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                lumaHist[(yv * 255f).roundToInt().coerceIn(0, 255)]++
+                val yd = yv.toDouble()
+                lumaSum += yd; lumaSqSum += yd * yd; logSum += ln(max(yd, 0.005))
+                gSum[0] += r; gSum[1] += g; gSum[2] += b
+                when {
+                    yv < 0.30f -> { shSum[0] += r; shSum[1] += g; shSum[2] += b; shCnt++ }
+                    yv <= 0.70f -> { midSum[0] += r; midSum[1] += g; midSum[2] += b; midCnt++ }
+                    else -> { hiSum[0] += r; hiSum[1] += g; hiSum[2] += b; hiCnt++ }
+                }
+                val hsl = rgbToHsl(r, g, b)
+                satSum += hsl[1]
+                satHist[(hsl[1] * 127f).roundToInt().coerceIn(0, 127)]++
+                if (hsl[1] > 0.08f) {
+                    for (bi in 0 until 8) {
+                        val bw = BAND_WIDTHS[bi]
+                        var diff = hsl[0] - BAND_CENTERS[bi]
+                        if (diff > 0.5f) diff -= 1f else if (diff < -0.5f) diff += 1f
+                        val d = abs(diff)
+                        if (d < bw) {
+                            val wb = (1f - smootherstep(0f, bw, d)) * hsl[1].coerceIn(0.1f, 1f)
+                            bwSum[bi] += wb; bhSum[bi] += diff * wb
+                            bsSum[bi] += hsl[1] * wb; blSum[bi] += hsl[2] * wb
+                        }
+                    }
+                }
+                val dc = hypot(nx - 0.5f, ny - 0.5f) * 1.4142f
+                if (dc < 0.35f) { centerLuma += yd; centerCnt++ }
+                else if (dc > 0.78f) { cornerLuma += yd; cornerCnt++ }
+
+                if (x in 1 until w - 1 && y in 1 until h - 1) {
+                    fun lu(px: Int, py: Int): Float {
+                        val k = (py * w + px) * 4
+                        return (0.2126f * (rgba[k].toInt() and 0xFF) + 0.7152f * (rgba[k + 1].toInt() and 0xFF) + 0.0722f * (rgba[k + 2].toInt() and 0xFF)) / 255f
+                    }
+                    val yr = lu(x + 1, y); val yl = lu(x - 1, y); val yb = lu(x, y + 1); val yt = lu(x, y - 1)
+                    gradSum += (abs(yr - yl) + abs(yb - yt)) * 0.5
+                    lapSum += abs(yv - 0.25f * (yr + yb + yl + yt))
+                }
+            }
+        }
+        fun pct(t: Double): Float {
+            val goal = max(n * t, 1.0)
+            var acc = 0.0
+            for (i in 0 until 256) {
+                acc += lumaHist[i]
+                if (acc >= goal) return i / 255f
+            }
+            return 1f
+        }
+        val targets = doubleArrayOf(0.02, 0.05, 0.10, 0.20, 0.25, 0.35, 0.50, 0.65, 0.75, 0.80, 0.90, 0.95, 0.98)
+        targets.forEachIndexed { idx, t -> out[idx] = pct(t) }
+        val meanY = lumaSum / n
+        out[13] = meanY.toFloat()
+        out[14] = sqrt(max(0.0, lumaSqSum / n - meanY * meanY)).toFloat()
+        out[15] = (logSum / n).toFloat()
+        if (shCnt > 0) { val d = shCnt.toDouble(); out[16] = (shSum[0]/d).toFloat(); out[17] = (shSum[1]/d).toFloat(); out[18] = (shSum[2]/d).toFloat(); out[19] = (d/n).toFloat() }
+        if (midCnt > 0) { val d = midCnt.toDouble(); out[20] = (midSum[0]/d).toFloat(); out[21] = (midSum[1]/d).toFloat(); out[22] = (midSum[2]/d).toFloat(); out[23] = (d/n).toFloat() }
+        if (hiCnt > 0) { val d = hiCnt.toDouble(); out[24] = (hiSum[0]/d).toFloat(); out[25] = (hiSum[1]/d).toFloat(); out[26] = (hiSum[2]/d).toFloat(); out[27] = (d/n).toFloat() }
+        for (bi in 0 until 8) {
+            val b = 28 + bi * 4
+            val ws = bwSum[bi]
+            out[b] = (ws / n).toFloat()
+            if (ws > 1e-4) {
+                out[b + 1] = (bhSum[bi] / ws).toFloat()
+                out[b + 2] = (bsSum[bi] / ws).toFloat()
+                out[b + 3] = (blSum[bi] / ws).toFloat()
+            }
+        }
+        out[60] = (gSum[0]/n).toFloat(); out[61] = (gSum[1]/n).toFloat(); out[62] = (gSum[2]/n).toFloat()
+        out[63] = (satSum/n).toFloat()
+        var sacc = 0.0; var p90Sat = out[63]
+        for (i in 0 until 128) { sacc += satHist[i]; if (sacc >= n * 0.90) { p90Sat = i / 127f; break } }
+        out[64] = p90Sat
+        out[65] = (gradSum / n).toFloat().coerceIn(0f, 1f)
+        out[66] = (lapSum / n).toFloat().coerceIn(0f, 1f)
+        val cAvg = if (centerCnt > 0) centerLuma / centerCnt else meanY
+        val kAvg = if (cornerCnt > 0) cornerLuma / cornerCnt else meanY
+        out[67] = (kAvg / max(cAvg, 0.03)).toFloat().coerceIn(0.1f, 1.5f)
+        return out
     }
 
     fun rasterizeDrawMaskAlpha(layer: MaskLayer, w: Int, h: Int): FloatArray {

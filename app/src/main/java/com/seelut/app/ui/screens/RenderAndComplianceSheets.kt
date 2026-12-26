@@ -325,7 +325,7 @@ fun PlayProtectComplianceDialog(
                 ComplianceRow("Signing Scheme", report.signingSchemeSummary)
                 ComplianceRow("Signer Subject", report.signingCertSubject)
                 ComplianceRow("SHA-256 Cert", report.sha256Fingerprint)
-                ComplianceRow("Network Permission", if (report.declaresInternetPermission) "Declared" else "None (100% Offline Privacy)")
+                ComplianceRow("Network Socket", if (report.declaresInternetPermission) "Localhost MCP (127.0.0.1 · Token-Gated)" else "None (100% Offline Privacy)")
                 ComplianceRow("Broad Storage", if (report.declaresStoragePermissions) "Declared" else "None (Scoped Photo Picker)")
                 ComplianceRow("Local Render FGS", if (report.foregroundMediaProcessingDeclared) "Active (mediaProcessing + Notif)" else "Not Declared")
                 ComplianceRow("Notifications", if (report.notificationsEnabled) "Allowed" else "Blocked (Enable in Android Settings)")

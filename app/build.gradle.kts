@@ -18,8 +18,8 @@ android {
         applicationId = "com.seelut.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 3
-        versionName = "2.2.0-davinci-rust"
+        versionCode = 4
+        versionName = "2.3.0-mcp-ai-davinci"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

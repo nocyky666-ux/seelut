@@ -171,6 +171,7 @@ fun NodeGraphEditorPanel(
     renderer: GlesColorRenderer,
     onGradeChange: (ColorGradeParams) -> Unit,
     onJumpToGradeDrawer: () -> Unit,
+    onOpenAiMatch: () -> Unit = {},
     backdrop: Backdrop,
     glassConfig: GlassConfig,
     colorAccurateMode: Boolean
@@ -232,7 +233,8 @@ fun NodeGraphEditorPanel(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallActionChip("AI Ref", accent = palette.brassAmber) { onOpenAiMatch() }
                 SmallActionChip("Templates", accent = palette.accent) { showTemplatesDialog = true }
                 SmallActionChip(if (tallWorkspace) "Compact" else "Expand") { tallWorkspace = !tallWorkspace }
                 SmallActionChip("Fit") {

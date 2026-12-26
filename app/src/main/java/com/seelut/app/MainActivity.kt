@@ -36,12 +36,16 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.seelut.app.R
 import com.seelut.app.audio.CameraSoundEngine
 import com.seelut.app.color.*
+import com.seelut.app.mcp.McpServerService
+import com.seelut.app.mcp.McpSyncBus
 import com.seelut.app.project.*
 import com.seelut.app.render.RenderQueueManager
 import com.seelut.app.ui.glass.LiquidGlassTabBar
 import com.seelut.app.ui.glass.LiquidTabItem
+import com.seelut.app.ui.screens.AiReferenceMatchDialog
 import com.seelut.app.ui.screens.EditorScreen
 import com.seelut.app.ui.screens.LutsLibraryScreen
+import com.seelut.app.ui.screens.McpServerHubDialog
 import com.seelut.app.ui.screens.ProjectsScreen
 import com.seelut.app.ui.screens.RenderQueueModalSheet
 import com.seelut.app.ui.screens.SettingsModalDialog
@@ -99,9 +103,13 @@ private fun SeeLutRootApp() {
     var showSettingsModal by remember { mutableStateOf(false) }
     var showInteractiveTour by remember { mutableStateOf(false) }
     var showRenderQueueModal by remember { mutableStateOf(false) }
+    var showAiMatchDialog by remember { mutableStateOf(false) }
+    var showMcpHubDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(context) {
         RenderQueueManager.ensureLoaded(context)
+        val mcpCfg = McpSyncBus.loadOrCreateConfig(context)
+        if (mcpCfg.enabled) McpServerService.start(context)
     }
     val renderJobs by RenderQueueManager.jobs.collectAsState()
     val notificationPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -118,6 +126,28 @@ private fun SeeLutRootApp() {
     var presets by remember { mutableStateOf(repo.loadPresets()) }
     var librarySelectedLutId by remember { mutableStateOf<String?>("deep_cine") }
     var pendingLutForNextImport by remember { mutableStateOf<Lut3D?>(null) }
+
+    // Auto-sync live edits performed by external MCP AI clients directly into UI & GLES viewport
+    LaunchedEffect(Unit) {
+        McpSyncBus.projectUpdates.collect { updatedProj ->
+            projects = withContext(Dispatchers.IO) { repo.loadProjects() }
+            if (activeProject?.id == updatedProj.id) {
+                activeProject = updatedProj
+                grade = updatedProj.grade
+            }
+            availableLuts = (BuiltInLuts.all + withContext(Dispatchers.IO) { repo.loadCustomLuts() }).distinctBy { it.id }
+            presets = withContext(Dispatchers.IO) { repo.loadPresets() }
+            statusMessage = "AI MCP updated ${updatedProj.name}"
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        McpSyncBus.glassUpdates.collect { (nextGlass, nextSfx) ->
+            glassConfig = nextGlass
+            appPrefs = appPrefs.copy(sfxEnabled = nextSfx)
+            CameraSoundEngine.enabled = nextSfx
+        }
+    }
 
     // Active Editor Session State
     var isEditorOpen by remember { mutableStateOf(false) }
@@ -542,6 +572,8 @@ private fun SeeLutRootApp() {
                         statusMessage = "Background image render queued"
                     }
                 },
+                onOpenAiMatch = { showAiMatchDialog = true },
+                onOpenMcpHub = { showMcpHubDialog = true },
                 presets = presets,
                 keepColorSpaceOnPresets = appPrefs.keepColorSpaceOnPresets,
                 onToggleKeepColorSpaceOnPresets = {
@@ -888,6 +920,7 @@ private fun SeeLutRootApp() {
                         Toast.makeText(context, "Import a video or photo to start the editor tour", Toast.LENGTH_SHORT).show()
                     }
                 },
+                onOpenMcpHub = { showMcpHubDialog = true },
                 onDismiss = { showSettingsModal = false }
             )
         }
@@ -898,6 +931,39 @@ private fun SeeLutRootApp() {
                 glassConfig = effectiveGlass,
                 colorAccurateMode = colorAccurateMode,
                 onDismiss = { showRenderQueueModal = false }
+            )
+        }
+
+        if (showAiMatchDialog && activeProject != null) {
+            AiReferenceMatchDialog(
+                targetProject = activeProject,
+                targetSourceThumb = sourceThumb,
+                candidateProjects = projects,
+                availableLuts = availableLuts,
+                renderer = renderer,
+                glassConfig = effectiveGlass,
+                colorAccurateMode = colorAccurateMode,
+                onApplyMatchedGrade = { matchedGrade, summaryTitle ->
+                    val preserved = matchedGrade.copy(crop = grade.crop)
+                    onGradeEdit(preserved)
+                    statusMessage = summaryTitle
+                },
+                onDismiss = { showAiMatchDialog = false }
+            )
+        }
+
+        if (showMcpHubDialog) {
+            McpServerHubDialog(
+                glassConfig = effectiveGlass,
+                colorAccurateMode = colorAccurateMode,
+                onRequestNotificationPerm = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onDismiss = { showMcpHubDialog = false }
             )
         }
     }

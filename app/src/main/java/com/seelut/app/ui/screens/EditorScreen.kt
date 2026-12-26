@@ -89,6 +89,8 @@ fun EditorScreen(
     onOpenRenderQueue: () -> Unit = {},
     onEnqueueBackgroundVideo: () -> Unit = {},
     onEnqueueBackgroundImage: (ExportImageFormat) -> Unit = {},
+    onOpenAiMatch: () -> Unit = {},
+    onOpenMcpHub: () -> Unit = {},
     luts: List<Lut3D>,
     presets: List<SavedPreset>,
     keepColorSpaceOnPresets: Boolean,
@@ -551,6 +553,7 @@ fun EditorScreen(
                                 activeCategory = EditorCategory.COLOR_TONE
                                 drawerExpanded = true
                             },
+                            onOpenAiMatch = onOpenAiMatch,
                             backdrop = stageBackdrop,
                             glassConfig = glassConfig,
                             colorAccurateMode = colorAccurateMode
@@ -774,6 +777,14 @@ fun EditorScreen(
                     showMorePopover = false
                 }
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.12f)))
+                PopoverActionRow("AI Match from Reference...", color = palette.brassAmber) {
+                    showMorePopover = false
+                    onOpenAiMatch()
+                }
+                PopoverActionRow("AI MCP Server & Tools", color = palette.accent) {
+                    showMorePopover = false
+                    onOpenMcpHub()
+                }
                 PopoverActionRow("Settings") {
                     showMorePopover = false
                     onOpenSettings()

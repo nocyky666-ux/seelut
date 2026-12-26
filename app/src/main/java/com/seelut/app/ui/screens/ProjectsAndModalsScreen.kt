@@ -785,6 +785,7 @@ fun SettingsModalDialog(
     reduceMotion: Boolean,
     onDeleteAllProjects: () -> Unit,
     onStartInteractiveTour: () -> Unit,
+    onOpenMcpHub: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1004,6 +1005,11 @@ fun SettingsModalDialog(
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.White.copy(alpha = 0.06f))
                     ) {
+                        SettingsActionRow("AI MCP Server & External Tools") {
+                            onDismiss()
+                            onOpenMcpHub()
+                        }
+                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.10f)))
                         SettingsActionRow("License & Play Protect Status") { showPlayCompliance = true }
                         Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.10f)))
                         SettingsActionRow("What's New") { showWhatsNew = true }

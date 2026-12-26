@@ -1539,6 +1539,210 @@ pub fn compute_scopes_flat(rgba: &[u8], w: usize, h: usize) -> Vec<f32> {
     out
 }
 
+/// Extracts a 68-float photographic color, tone, 3-zone LGG, 8-band HSL, texture, and vignette
+/// fingerprint in a single pass for Local Reference AI Color Matching.
+pub fn analyze_color_signature_flat(rgba: &[u8], w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; 68];
+    if w < 2 || h < 2 || rgba.len() < w * h * 4 {
+        return out;
+    }
+
+    let mut luma_hist = [0u32; 256];
+    let mut sat_hist = [0u32; 128];
+    let mut luma_sum = 0.0f64;
+    let mut luma_sq_sum = 0.0f64;
+    let mut log_luma_sum = 0.0f64;
+
+    let mut sh_sum = [0.0f64; 3];
+    let mut sh_cnt = 0u64;
+    let mut mid_sum = [0.0f64; 3];
+    let mut mid_cnt = 0u64;
+    let mut hi_sum = [0.0f64; 3];
+    let mut hi_cnt = 0u64;
+
+    let mut g_sum = [0.0f64; 3];
+    let mut sat_sum = 0.0f64;
+
+    let mut band_w_sum = [0.0f64; 8];
+    let mut band_hoff_sum = [0.0f64; 8];
+    let mut band_sat_sum = [0.0f64; 8];
+    let mut band_lum_sum = [0.0f64; 8];
+
+    let mut center_luma = 0.0f64;
+    let mut center_cnt = 0u64;
+    let mut corner_luma = 0.0f64;
+    let mut corner_cnt = 0u64;
+    let mut grad_sum = 0.0f64;
+    let mut lap_sum = 0.0f64;
+
+    let n = (w * h) as f64;
+    for y in 0..h {
+        let ny = y as f32 / h as f32;
+        for x in 0..w {
+            let nx = x as f32 / w as f32;
+            let p = (y * w + x) * 4;
+            let r = rgba[p] as f32 / 255.0;
+            let g = rgba[p + 1] as f32 / 255.0;
+            let b = rgba[p + 2] as f32 / 255.0;
+            let y_val = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+            let y_bin = ((y_val * 255.0).round() as isize).clamp(0, 255) as usize;
+            luma_hist[y_bin] += 1;
+
+            let yf = y_val as f64;
+            luma_sum += yf;
+            luma_sq_sum += yf * yf;
+            log_luma_sum += (yf.max(0.005)).ln();
+
+            g_sum[0] += r as f64;
+            g_sum[1] += g as f64;
+            g_sum[2] += b as f64;
+
+            if y_val < 0.30 {
+                sh_sum[0] += r as f64;
+                sh_sum[1] += g as f64;
+                sh_sum[2] += b as f64;
+                sh_cnt += 1;
+            } else if y_val <= 0.70 {
+                mid_sum[0] += r as f64;
+                mid_sum[1] += g as f64;
+                mid_sum[2] += b as f64;
+                mid_cnt += 1;
+            } else {
+                hi_sum[0] += r as f64;
+                hi_sum[1] += g as f64;
+                hi_sum[2] += b as f64;
+                hi_cnt += 1;
+            }
+
+            let (hue, sat, lum) = rgb_to_hsl(r, g, b);
+            sat_sum += sat as f64;
+            let s_bin = ((sat * 127.0).round() as isize).clamp(0, 127) as usize;
+            sat_hist[s_bin] += 1;
+
+            if sat > 0.08 {
+                for bi in 0..8 {
+                    let bw = BAND_WIDTHS[bi];
+                    let mut diff = hue - BAND_CENTERS[bi];
+                    if diff > 0.5 {
+                        diff -= 1.0;
+                    } else if diff < -0.5 {
+                        diff += 1.0;
+                    }
+                    let d = diff.abs();
+                    if d < bw {
+                        let w_b = (1.0 - smootherstepf(0.0, bw, d)) * sat.clamp(0.1, 1.0);
+                        band_w_sum[bi] += w_b as f64;
+                        band_hoff_sum[bi] += (diff * w_b) as f64;
+                        band_sat_sum[bi] += (sat * w_b) as f64;
+                        band_lum_sum[bi] += (lum * w_b) as f64;
+                    }
+                }
+            }
+
+            let dist_c = ((nx - 0.5) * (nx - 0.5) + (ny - 0.5) * (ny - 0.5)).sqrt() * 1.4142;
+            if dist_c < 0.35 {
+                center_luma += yf;
+                center_cnt += 1;
+            } else if dist_c > 0.78 {
+                corner_luma += yf;
+                corner_cnt += 1;
+            }
+
+            if x > 0 && y > 0 && x + 1 < w && y + 1 < h {
+                let pr = ((y * w + x + 1) * 4) as usize;
+                let pb = (((y + 1) * w + x) * 4) as usize;
+                let pl = ((y * w + x - 1) * 4) as usize;
+                let pt = (((y - 1) * w + x) * 4) as usize;
+                let yr = (0.2126 * rgba[pr] as f32 + 0.7152 * rgba[pr + 1] as f32 + 0.0722 * rgba[pr + 2] as f32) / 255.0;
+                let yb = (0.2126 * rgba[pb] as f32 + 0.7152 * rgba[pb + 1] as f32 + 0.0722 * rgba[pb + 2] as f32) / 255.0;
+                let yl = (0.2126 * rgba[pl] as f32 + 0.7152 * rgba[pl + 1] as f32 + 0.0722 * rgba[pl + 2] as f32) / 255.0;
+                let yt = (0.2126 * rgba[pt] as f32 + 0.7152 * rgba[pt + 1] as f32 + 0.0722 * rgba[pt + 2] as f32) / 255.0;
+                grad_sum += ((yr - yl).abs() + (yb - yt).abs()) as f64 * 0.5;
+                let lap = (y_val - 0.25 * (yr + yb + yl + yt)).abs();
+                lap_sum += lap as f64;
+            }
+        }
+    }
+
+    let pct = |target: f64| -> f32 {
+        let goal = (n * target).max(1.0);
+        let mut acc = 0.0f64;
+        for (i, &c) in luma_hist.iter().enumerate() {
+            acc += c as f64;
+            if acc >= goal {
+                return i as f32 / 255.0;
+            }
+        }
+        1.0
+    };
+
+    let targets = [0.02, 0.05, 0.10, 0.20, 0.25, 0.35, 0.50, 0.65, 0.75, 0.80, 0.90, 0.95, 0.98];
+    for (i, &t) in targets.iter().enumerate() {
+        out[i] = pct(t);
+    }
+    let mean_y = luma_sum / n;
+    let var_y = (luma_sq_sum / n - mean_y * mean_y).max(0.0);
+    out[13] = mean_y as f32;
+    out[14] = var_y.sqrt() as f32;
+    out[15] = (log_luma_sum / n) as f32;
+
+    if sh_cnt > 0 {
+        let d = sh_cnt as f64;
+        out[16] = (sh_sum[0] / d) as f32;
+        out[17] = (sh_sum[1] / d) as f32;
+        out[18] = (sh_sum[2] / d) as f32;
+        out[19] = (d / n) as f32;
+    }
+    if mid_cnt > 0 {
+        let d = mid_cnt as f64;
+        out[20] = (mid_sum[0] / d) as f32;
+        out[21] = (mid_sum[1] / d) as f32;
+        out[22] = (mid_sum[2] / d) as f32;
+        out[23] = (d / n) as f32;
+    }
+    if hi_cnt > 0 {
+        let d = hi_cnt as f64;
+        out[24] = (hi_sum[0] / d) as f32;
+        out[25] = (hi_sum[1] / d) as f32;
+        out[26] = (hi_sum[2] / d) as f32;
+        out[27] = (d / n) as f32;
+    }
+
+    for bi in 0..8 {
+        let base = 28 + bi * 4;
+        let ws = band_w_sum[bi];
+        out[base] = (ws / n) as f32;
+        if ws > 1e-4 {
+            out[base + 1] = (band_hoff_sum[bi] / ws) as f32;
+            out[base + 2] = (band_sat_sum[bi] / ws) as f32;
+            out[base + 3] = (band_lum_sum[bi] / ws) as f32;
+        }
+    }
+
+    out[60] = (g_sum[0] / n) as f32;
+    out[61] = (g_sum[1] / n) as f32;
+    out[62] = (g_sum[2] / n) as f32;
+    out[63] = (sat_sum / n) as f32;
+
+    let mut sacc = 0.0f64;
+    let mut p90_sat = out[63];
+    for (i, &c) in sat_hist.iter().enumerate() {
+        sacc += c as f64;
+        if sacc >= n * 0.90 {
+            p90_sat = i as f32 / 127.0;
+            break;
+        }
+    }
+    out[64] = p90_sat;
+    out[65] = ((grad_sum / n) as f32).clamp(0.0, 1.0);
+    out[66] = ((lap_sum / n) as f32).clamp(0.0, 1.0);
+    let c_avg = if center_cnt > 0 { center_luma / center_cnt as f64 } else { mean_y };
+    let k_avg = if corner_cnt > 0 { corner_luma / corner_cnt as f64 } else { mean_y };
+    out[67] = ((k_avg / c_avg.max(0.03)) as f32).clamp(0.1, 1.5);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1607,5 +1811,9 @@ mod tests {
         let scopes = compute_scopes_flat(&red_img, 8, 8);
         assert_eq!(scopes.len(), 6400);
         assert!(scopes[64 + 55..64 + 64].iter().copied().fold(0.0f32, f32::max) > 0.9);
+
+        let sig = analyze_color_signature_flat(&red_img, 8, 8);
+        assert_eq!(sig.len(), 68);
+        assert!(sig[60] > 0.9 && sig[62] < 0.1, "Red image signature should match red channel dominance");
     }
 }

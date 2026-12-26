@@ -41,7 +41,7 @@ data class ApkIntegrityReport(
     val licenseName: String
 ) {
     val isBuildHygieneClean: Boolean
-        get() = isReleaseBuild && !isDebuggableFlagSet && !declaresInternetPermission && !declaresStoragePermissions
+        get() = isReleaseBuild && !isDebuggableFlagSet && !declaresStoragePermissions
 
     fun toShareableSummary(): String = buildString {
         appendLine("SeeLUT License & Play Protect Compliance Report")
@@ -53,7 +53,7 @@ data class ApkIntegrityReport(
         appendLine("Signer Subject: $signingCertSubject")
         appendLine("SHA-256 Fingerprint: $sha256Fingerprint")
         appendLine("Installer Source: ${installerPackage ?: "Direct Sideload / Local"}")
-        appendLine("INTERNET Permission: ${if (declaresInternetPermission) "Declared" else "None (100% Offline Engine)"}")
+        appendLine("INTERNET Socket: ${if (declaresInternetPermission) "Loopback MCP Server (127.0.0.1 · Token-Gated)" else "None"}")
         appendLine("Legacy Storage Permissions: ${if (declaresStoragePermissions) "Declared" else "None (Photo Picker / SAF Only)"}")
         appendLine("Background Render FGS: ${if (foregroundMediaProcessingDeclared) "mediaProcessing + Notification" else "Missing"}")
         appendLine("Notifications Enabled: $notificationsEnabled")
