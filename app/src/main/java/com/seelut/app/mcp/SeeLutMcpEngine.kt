@@ -702,7 +702,12 @@ class SeeLutMcpEngine(private val context: Context) {
                 if (required.isNotEmpty()) put("required", JSONArray(required))
             }
         }
-        fun tool(name: String, desc: String, schemaObj: JSONObject) = JSONObject().put("name", name).put("description", desc).put("inputSchema", schemaObj)
+        fun tool(name: String, desc: String, schemaObj: JSONObject, requiredKeys: List<String> = emptyList()): JSONObject {
+            if (requiredKeys.isNotEmpty() && !schemaObj.has("required")) {
+                schemaObj.put("required", JSONArray(requiredKeys))
+            }
+            return JSONObject().put("name", name).put("description", desc).put("inputSchema", schemaObj)
+        }
 
         put(tool("list_projects", "List all video & photo projects in SeeLUT", schema()))
         put(tool("get_project_grade", "Inspect full color grade & DaVinci node tree of a project", schema("projectId" to "Target project ID (default latest)")))

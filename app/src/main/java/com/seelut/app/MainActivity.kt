@@ -127,6 +127,23 @@ private fun SeeLutRootApp() {
     var librarySelectedLutId by remember { mutableStateOf<String?>("deep_cine") }
     var pendingLutForNextImport by remember { mutableStateOf<Lut3D?>(null) }
 
+    // Active Editor Session State
+    var isEditorOpen by remember { mutableStateOf(false) }
+    var activeProject by remember { mutableStateOf<SavedProject?>(null) }
+    var grade by remember { mutableStateOf(ColorGradeParams()) }
+    var undoStack by remember { mutableStateOf<List<ColorGradeParams>>(emptyList()) }
+    var redoStack by remember { mutableStateOf<List<ColorGradeParams>>(emptyList()) }
+    var undoAnchorGrade by remember { mutableStateOf<ColorGradeParams?>(null) }
+
+    var mediaAspect by remember { mutableFloatStateOf(1.333f) }
+    var sourceThumb by remember { mutableStateOf<Bitmap?>(null) }
+    var scopes by remember { mutableStateOf(ScopesData()) }
+    var splitEnabled by remember { mutableStateOf(false) }
+    var splitPosition by remember { mutableFloatStateOf(0.5f) }
+    var showMaskOverlayTint by remember { mutableStateOf(true) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingBakedCube by remember { mutableStateOf<Lut3D?>(null) }
+
     // Auto-sync live edits performed by external MCP AI clients directly into UI & GLES viewport
     LaunchedEffect(Unit) {
         McpSyncBus.projectUpdates.collect { updatedProj ->
@@ -148,23 +165,6 @@ private fun SeeLutRootApp() {
             CameraSoundEngine.enabled = nextSfx
         }
     }
-
-    // Active Editor Session State
-    var isEditorOpen by remember { mutableStateOf(false) }
-    var activeProject by remember { mutableStateOf<SavedProject?>(null) }
-    var grade by remember { mutableStateOf(ColorGradeParams()) }
-    var undoStack by remember { mutableStateOf<List<ColorGradeParams>>(emptyList()) }
-    var redoStack by remember { mutableStateOf<List<ColorGradeParams>>(emptyList()) }
-    var undoAnchorGrade by remember { mutableStateOf<ColorGradeParams?>(null) }
-
-    var mediaAspect by remember { mutableFloatStateOf(1.333f) }
-    var sourceThumb by remember { mutableStateOf<Bitmap?>(null) }
-    var scopes by remember { mutableStateOf(ScopesData()) }
-    var splitEnabled by remember { mutableStateOf(false) }
-    var splitPosition by remember { mutableFloatStateOf(0.5f) }
-    var showMaskOverlayTint by remember { mutableStateOf(true) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var pendingBakedCube by remember { mutableStateOf<Lut3D?>(null) }
 
     // Hardware Video Editor state
     var videoMeta by remember { mutableStateOf(VideoMetadata(0L, 1280, 720, 0, 30)) }
